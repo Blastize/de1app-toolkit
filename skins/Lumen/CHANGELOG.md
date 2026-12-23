@@ -4,6 +4,342 @@ Entries follow a documentation cap (about 15 lines each; longer only where a
 version added or changed a write capability). The original long-form entries
 survive unchanged in the archive snapshot of each version.
 
+## 0.68.0 - A bag arrow also sets the next-shot grind to that bag's grind (pass 31, 2026-12-20) - TABLET-VERIFIED 2026-12-20 19:11 (verify.sh PASS run 1; arrow taps = owner check)
+
+Base: 0.67.0 (tablet-verified 2026-12-04). Minor, protocol lane (a tap writes one more value). Owner: "It would be
+better if it sets it for me based on the recommended when i cycle the bags"; estimates count too ("Yes, follow estimates").
+- `act::cycle_bag`, after the plan is confirmed on the wanted bag and before the chart load, calls the new
+  `act::grind_follow_bag`: the next-shot grind becomes `data::grind_target`, the number the grind tile shows for the
+  loaded bag (the recommendation's `next`, else the starting estimate's `grind`), written as the tile writes it.
+- Left alone: no number ("--"), a value that is not a finite number or is outside 0..100, an unchanged value, and a
+  Grind Advisor without `recommendation_for_current_bag` (its fallbacks can hand over the bag just left). A failed
+  switch never reaches it; an error in it is logged and the cycle still completes.
+- Only the two bag arrows. Bean Scanner and DYE's bean picker are unchanged; so is `adjust_grind`.
+- Tests: pass_31_offline 23/23 (new); pass_30's version pin relaxed to 0.67+; pass_15's harness loads the new proc.
+
+**Safety status:** no new kind of write. Write path, on an arrow tap only: `::plugins::DYE::settings(next_grinder_setting)`
+(only while DYE runs and has the key) and `::settings(grinder_setting)` in memory, then the stepper's own deferred save
+(`_save_soon dye` / `core`: `plugins save_settings DYE`, `save_settings`, once, 700 ms later). The exact two values and
+route of the + / - grind stepper. No file, history, history_v2 or SDB write; nothing is sent to the DE1.
+
+## 0.67.0 - Tap the home weight readout to tare a connected scale (pass 30, 2026-12-04) - TABLET-VERIFIED 2026-12-04 22:16 (verify.sh PASS run 1)
+
+Base: 0.66.0 (1f1a1c8, tablet-verified). Minor, protocol lane (changes what a tap does). Owner: "Tear with a tap. When
+the weight is connected and displaying the weight, tapping the weight button on the tablet should tear the weight."
+- New `::lumen::act::scale_tap` on the home scale readout (was `reconnect_scale`). Connected
+  (`::device::scale::is_connected`) -> the core's `::device::scale::tare` + `popup "Tare"`, Streamline's
+  `scale_tare_or_reconnect` (Streamline/skin.tcl:688). Not connected -> `reconnect_scale`, unchanged.
+- The core's 1 s tare holdoff (device_scale.tcl:325) makes a double tap one tare; no `-force`.
+- Guard Streamline lacks: no tare while `::de1::state::is_flow_state` (espresso, steam, hot water, flush), logged as a
+  NOTICE; a core without that proc still tares. A failed tare is logged as an ERROR, never swallowed.
+- Tests: pass_30_offline 13/13 (new; the 0.66.0 copy fails it); pass_29's version pin relaxed to 0.66+; the whole chain.
+
+**Safety status:** no new write of any kind. The tap sends the scale its own tare command through the core's public
+API; no settings, file, history or SDB write. The DE1 itself gets no command.
+
+## 0.66.0 - A 0.1 / 0.5 / 1.0 step for the home DOSE and YIELD steppers too (pass 29, 2026-10-28) - TABLET-VERIFIED 2026-10-28 02:47 (verify.sh PASS run 1)
+
+Base: 0.65.0 (bf9bd53, tablet-verified). Minor, protocol lane (two new preferences). Owner: "Add step for Dose and Yield as well".
+- DOSE and YIELD get the crema "Step 0.1" link over their + pill, like GRIND's; a tap on the group's label row cycles
+  0.1 / 0.5 / 1.0. Each group keeps its own step, snapped to its grid as grind's (18.2 +0.5 -> 18.5). Clamps unchanged
+  (dose 2..40, yield 0..200); hold-to-repeat and the deferred save unchanged.
+- One code path for all three: `::lumen::step_of key` / `act::toggle_step key` / `data::step_label key` replace the
+  grind-only `grind_step` / `toggle_grind_step` / `grind_step_label`; the link is built in the group loop. Grind keeps
+  its `lumen_grind_step` key, so the owner's saved step carries over.
+- Tests: pass_29_offline 10/10 (new); pass_28 moved to the new names (26/26); pass_24 proc pattern; the whole chain.
+
+**Safety status:** no new file and no new kind of write. Two new preference writes, `lumen_dose_step` and
+`lumen_yield_step`, through `save_settings` on their own tap, exactly as `lumen_grind_step`. The next-shot value writes
+are unchanged from 0.65.0. Nothing touches history, SDB or the machine.
+
+## 0.65.0 - Home steppers: one step per tap, hold to repeat, instant value, one deferred save; a 0.1 / 0.5 / 1.0 grind step (pass 28, 2026-10-27) - TABLET-VERIFIED 2026-10-28 00:24 (verify.sh PASS run 1)
+
+Base: 0.64.9 (e96fcf8). Minor, protocol lane (persistence timing, new preference). Owner: the steppers "don't feel fluid".
+- A tap on the home GRIND / DOSE / YIELD pills is exactly one step, on the press. 0.28.1's tap-rate escalation (a 3rd
+  quick tap 0.5, a 6th 1.0) is gone (`_accel_step` removed). Holding repeats: first repeat at 450 ms, then 140 ms
+  quickening 8 ms a repeat to a 60 ms floor; it stops on the lift (the core's `button_unpress` bound once on the whole
+  canvas with `+`, so a finger that slides off still stops it), at a clamp, off the home page, or after 80 repeats.
+- The value item repaints in the same event (`lumen_sv_<key>` tags; the ratio under the yield too), not on the next
+  200 ms refresh tick. The settings page's machine steppers keep their one-shot commands: they never repeat.
+- New preference `lumen_grind_step` (0.1 default / 0.5 / 1.0): a crema "Step 0.1" link right-aligned over the grind +
+  pill; a tap on the label row cycles it (`save_settings` on that tap). Steps snap to the step's grid (12.3 +0.5 ->
+  12.5). Dose and yield keep 0.1. The settings page had no free row (both columns full, rows baked).
+- Tests: pass_28_offline 26/26; pass_24 updated for the deferred save (15/15); check_skin section K rewritten for 0.65.0.
+
+**Safety status:** no new file and no new kind of write. Write path change: the next-shot values (`grinder_setting`,
+`grinder_dose_weight`, `final_desired_shot_weight[_advanced]`, DYE's `next_grinder_setting` /
+`next_grinder_dose_weight`) still change in memory on the tap, but `save_settings` / `plugins save_settings DYE` now run
+once, 700 ms after the last step (`_save_soon` / `_save_now`; a failure is logged), instead of on every tap. A crash
+or kill inside those 700 ms loses only the unsaved run of taps. One new preference write, `lumen_grind_step`, on its
+own tap. Nothing touches history, SDB or the machine.
+
+## 0.64.9 - Only finite numbers on the tick; the cleaning banner forgets a tap's answer on any profile load (pass 27, 2026-10-21) - TABLET-VERIFIED 15:48 (verify.sh PASS run 1)
+
+Base: 0.64.8 (4a678a7). Patch, protocol lane. Lows from the parent session's review of 0.64.7-0.64.8.
+- `data::_is_num` takes only finite numbers: "Inf", "-Infinity" and overflows like "1e400" passed `string is double`,
+  and inf - inf / inf / inf raised in last_ratio, next_ratio and grind_delta (a tick error). Those three also read a
+  non-finite result (a finite overflow: Tcl does not raise on it) as no value.
+- Banner: a leave trace on the core's select_profile (installed once at skin load, like the SDB save hook) drops the
+  tap's answer after each successful load (not a raise or -1), so cleaning A -> another -> A away from home no longer
+  brings A's refusal back. A rename + wrapper (Graphical_Flow_Calibrator) keeps it; a bare redefinition would not.
+- Docs: README 0.64.8 paragraph; the 0.64.7 / 0.64.8 entries trimmed to the cap; pass_26.md's control line.
+- Tests: pass_27_offline 13/13 (the 0.64.8 copy fails AWAY-SAME and raises on infinities); pass_26 counts infinities
+  as no number; the whole chain. Tablet: hook installed (GFC loads after it), home as 0.64.8.
+
+**Safety status:** no write behaviour added or changed. The trace only clears two Lumen RAM variables; it never
+changes, blocks or re-orders a profile load.
+
+## 0.64.8 - Lumen's own reads on the 200 ms tick test their state instead of catching (pass 26, 2026-10-21) - TABLET-VERIFIED 14:45 (verify.sh PASS run 1)
+
+Base: 0.64.7 (b236fff). Patch, protocol lane (tick path). The bare catches 0.64.6 left on Lumen's own core reads.
+- A swallowed catch still sets ::errorInfo, which the core's BLE runner prints as "BLE error info ...". Routine misses
+  on the tick (::de1(last_ping) before the DE1 answers, ::timers after clear_espresso_timers, flow_opened, the banner's
+  beverage_type) are `info exists` / `_s` tests; core commands (espresso_elapsed, the chart vectors,
+  return_temperature_measurement, water_tank_level_to_milliliters, scale is_connected) `info commands` first.
+- `data::_is_num` (string is double, not NaN; 0.64.9: finite too) before every number formatted or compared; a NaN
+  chart sample reads as no sample. Catches that could not fail unwrapped; catches that log, file parsing, `_measure`
+  and tap-path reads kept.
+- Tests: pass_26_offline 17/17 (every ::lumen::data accessor in six states: errorInfo empty, nothing raised, text as
+  0.64.7, whose copy fails 9); the whole chain. Tablet: home as 0.64.7; no Lumen "BLE error info".
+
+**Safety status:** no write behaviour added or changed; only reads, now tested before they are made.
+
+## 0.64.7 - The cleaning banner forgets an old switch-back refusal (pass 25, 2026-10-21) - TABLET-VERIFIED 14:08 (verify.sh PASS run 1)
+
+Base: 0.64.6 (1e74d6d). Patch, protocol lane. Two display bugs from the parent session's review of 0.64.5-0.64.6.
+- The tap's answer (cbanner_tap_at, cbanner_fb: RAM) was cleared only by a new tap, a changed outcome / state or the
+  11 min wait, never while the banner was off: a "Profile file missing" refusal came back on a cleaning profile loaded
+  later, and after a successful tap a later run's refusal read as its answer.
+- `_cbanner_forget` drops both whenever the banner is off (no write unless set); a remembered refusal carries the
+  loaded profile (`fn`). 0.64.9 also drops them on any successful profile load. Nits: dye_live comment, PROJECT_STATE.
+- Tests: pass_25_offline 11/11 (the 0.64.6 copy shows all three stale lines); pass_23 / 25 pin MT to the archived
+  v0.33.2. Tablet (no cleaning profile loaded): home and log as 0.64.6.
+
+**Safety status:** no write behaviour added or changed; two RAM variables cleared earlier. MT: run_status read plus its
+public cancel_profile_run on a banner tap, as in 0.64.5.
+
+## 0.64.6 - No sunrise lookup on a picker visit without Auto in use; DYE must really have run; plugin errors on the tick logged once (pass 24, 2026-10-21) - TABLET-VERIFIED 03:44 (verify.sh PASS run 1)
+
+Base: 0.64.5 (52c0307). Patch, protocol lane. The parent session's review of 0.64.4.
+- Sun: `auto_wanted` asks `sun::ensure` only while Auto is the active theme (`sun::_auto_active`: theme custom and saved
+  base auto, read directly; prefs would loop). A Dark / Light user with a saved Auto set no longer runs getprop on a
+  picker visit; the Auto pill (`theme_pick`) and Done on an Auto base (`theme_apply`, before the signature) do.
+- DYE: `data::dye_live` = `plugin_on DYE` and DYE's `open` proc exists (a desktop core loads an enabled plugin's
+  settings without sourcing it). `_dye` and the grind / dose steppers' next_* writes need it.
+- Tick: GA / MT failures on the 200 ms tick (rec, bag key, "is it current", status) are logged once per distinct
+  message (`_tick_err`), again after a recovery; was five a second, or swallowed. Handed-over values are tested with
+  `_is_dict`, which puts errorInfo back (a compiled `string is list` on junk leaves it set); MT's run status,
+  run_restore and Lumen's favorite slots use it too. GA's and MT's `ok` are `string is true -strict` (a non-boolean `ok` raised on the tick).
+- Docs: `plugins loaded` stays 1 for a plugin switched off in Extensions until the restart (the plugin keeps running
+  and Lumen follows it); a not-enabled plugin's button only logs. 0.64.4 entry: safety line, "fails 9".
+- Tests: pass_24_offline 15/15 (the 0.64.5 copy fails 10); pass_15 / 21 / 22 adapted; the whole headless chain.
+  Tablet (every plugin on, saved set Auto): log as 0.64.5 (sun looked up at boot, Auto in force), home unchanged.
+
+**Safety status:** no write behaviour added. DYE's staged next_grinder_setting / next_grinder_dose_weight are written
+only when DYE is enabled and its code ran (fewer writes than 0.64.5); everything else as 0.64.5.
+
+## 0.64.5 - The cleaning banner says when Maintenance Tracker refuses its tap (pass 23, 2026-10-21) - TABLET-VERIFIED 03:25 (verify.sh PASS run 1)
+
+Base: 0.64.4 (139a7dc). Patch, protocol lane. Reads MT 0.33.2's run_status outcome / reason / at; older MT unchanged.
+- A banner tap notes its second (RAM only). `mt_tap_note` then reads run_status: an outcome refused / gave_up / skipped
+  whose `at` is from that second to 11 min later (MT retries a busy machine for 10 min) is kept with the run's state,
+  and the right line reads "Not switched back: <MT's reason> . Tap to try again" (". Pick your profile" when MT let the
+  run go because the old profile would not load, so the tap is inert). It goes back to the normal line once MT's
+  outcome or the run's state changes; switched / dropped need no text (the banner goes). MT's own Switch back now, an
+  older answer or one later than 11 min are never shown. The reason is MT's first sentence, no aside, cut at 240 px.
+- `_mt_status` is the one run_status read (its own plugin_on gate; a throw logged once), used by `_mt_run_status` and
+  `mt_tap_note`. cancel_profile_run's return value is still never used.
+- Tests: pass_23_offline 18/18 on MT 0.33.2's real tap path (0.64.4 fails P23-REFUSED); the whole headless chain.
+  Tablet (no cleaning profile loaded): home as 0.64.4, log clean. A live refused tap is an owner check (it loads one).
+
+**Safety status:** no write behaviour added or changed. Maintenance Tracker is only read (run_status) plus its public
+cancel_profile_run on the same tap as before; Lumen's new state is two RAM variables.
+
+## 0.64.4 - Every call into another plugin waits for `plugins loaded`; cleaning-banner guards (pass 22, 2026-10-21) - TABLET-VERIFIED 03:05 (verify.sh PASS run 1)
+
+Base: 0.64.3 (036f6b2). Patch, protocol lane. The parent session's review of 0.64.2-0.64.3, plus the five findings of the
+cleaning-banner-guards session (folded in at its suggestion; it made no edit).
+- `::lumen::plugin_on` now guards every call into Grind Advisor, Maintenance Tracker, DYE, Bean Scanner, Shot History
+  Editor and DrinkMenu too: the grind tile and estimate, the maintenance dot, the cleaning banner and its tap, DYE's
+  staged next_* reads and writes, and every page opener. A peeked-but-disabled plugin is never called; a tap on its
+  button logs "not loaded", as for an absent one.
+- Cleaning banner: MT not enabled = no run (no MT call on the 200 ms tick, so no dirty errorInfo; the tap never loads a
+  profile). An armed back_at that has passed (MT 0.33.0 / 0.33.1, both paths) shows "comes back after the run . Tap ...";
+  profile_filename is an `info exists` test.
+- The sunrise lookup moved from `auto_bounds` to `auto_wanted`: a picker visit on a non-Auto base looks nothing up
+  (a Dark / Light user whose saved set is Auto still looked it up; fixed in 0.64.6).
+- SDB enabled mid-session: the next bag-list read attaches its save hook (once). 0.64.1's CHANGELOG time is ~01:02.
+- Tests: pass_22_offline 13/13 (0.64.3 fails 9); pass_13/15/16/17/20 and check_skin adapted (plugin_on, future times).
+  Tablet (every plugin on): log as 0.64.3, no "not loaded"; home and settings identical bar the version and the clock.
+
+**Safety status:** no write behaviour added; fewer calls (none into a plugin that is not enabled) and fewer writes:
+the grind / dose steppers write DYE's staged next_* values only while DYE is enabled.
+
+## 0.64.3 - Safety notes say who writes what (2026-10-21) - TABLET-VERIFIED 02:28 (verify.sh PASS run 1)
+
+Base: 0.64.2 (7243175). Patch, docs only (comments in skin.tcl, README, CHANGELOG; no code changed), from the parent
+session's review of 0.64.0.
+- "Nothing is written inside the skin folder" was too broad. Lumen's own writes are only its custom-theme cache under
+  <data root>/skin_settings/Lumen/cache/<WxH>. dui's own resolver still saves rescaled copies of shipped art (page
+  backgrounds, dark / light glass) missing at the screen size into [image_cache_dir_for skins/Lumen]/<WxH>: that is
+  skins/Lumen/<WxH> on the tablet's 1.46.1 core and on main while data and code share a root. With 0.64.2's filelist
+  (no 1340x800) that happens on first use on 1340x800 tablets.
+- The 0.64.0 self-heal and 1280x800 glass claims are marked offline-proven (README, 0.64.0 entry, glass_material comment).
+
+**Safety status:** no write behaviour added or changed; the wording now matches the 0.64.0 / 0.64.2 behaviour.
+
+## 0.64.2 - Startup guards; the build stops shipping 1340x800 (pass 21, 2026-10-21) - TABLET-VERIFIED 02:21 (verify.sh PASS run 1)
+
+Base: 0.64.1 (7d4bb38). Patch, protocol lane. John's #369 point 4 plus a review of 0.63.2.
+- Sun: `sun::boot` resolves only when Auto is in force, `sun::ensure` once per session after that (0.64.4 moved it to
+  `auto_wanted`: picker visits looked it up too). `location_start` needs `$::android == 1` (the core's borg stub).
+- `::lumen::plugin_on` = `plugins loaded X` (the core peeks every installed plugin; a disabled SDB has its procs but no
+  settings(db_path), proven with the real SDB.tcl): the SDB call sites and DYE's summary refresh ask it first (0.64.4
+  extends it to every plugin call). refresh_bag_list decides before its catch (no empty ERROR).
+- DYE: ::plugins::DYE + setup_ui_Lumen only when `plugins available DYE`; old cores then show their own load error for
+  an enabled-but-missing DYE. Two bare define_next_desc catches and MT's run_started / run_timeout_s catches are tests.
+- filelist.txt (owner): 22 lines, no 1340x800/ (the updater wipes it in the run that installs it); the lint refuses
+  any WxH folder but 2560x1600 / 1280x800. history_saved: comment only.
+- Tests: pass_21_offline 25/25 (0.64.1 fails 21); pass_15/18/19 adapted, pass_20 on MT v0.33.0. Tablet: sun times from
+  Asia/Dubai, DYE styled, SDB hook added, no ERROR; pages identical to 0.64.1 bar the version and the clock.
+
+**Safety status:** no write behaviour added or changed. Fewer reads: no getprop / location for non-Auto users at boot,
+no SDB call while SDB is off.
+
+## 0.64.1 - The cleaning banner reads Maintenance Tracker's run_status (pass 20, 2026-10-21) - TABLET-VERIFIED 01:00 (verify.sh PASS run 1); stale banner seen live ~01:02 (tablet clock)
+
+Base: 0.64.0. Patch, protocol lane (reads another plugin's API). Since MT 0.32.0 a run left by an app restart, or one
+whose switch-back was skipped, never switches back by itself, yet the banner computed `ts + run_timeout_s` and said
+"<profile> comes back at 12:29 AM" after that time had gone (tablet, 2026-10-21).
+- With MT 0.33.0+ `mt_run` reads MT's public `run_status`: armed "<profile> comes back at <back_at> . Tap to switch back
+  now" (no usable back_at: "comes back after the run . Tap ..."), running "comes back after the run", stale "<profile>
+  did not come back . Tap to switch back now", none "Pick your espresso profile before brewing". MT < 0.33.0 unchanged.
+- The tap is unchanged (MT's public `cancel_profile_run`, which switches a stale run back too). A `run_status` throw
+  reads as no run and is logged once per distinct error.
+Tests: pass_20_offline 14/14 with MT's REAL run_status procs; the 0.64.0 copy fails P20-STALE. Tablet (MT 0.33.1,
+owner-approved): Start on Backflush - Water -> "comes back at 01:11 AM"; force-stop + relaunch -> "did not come back";
+the tap -> MT "switched back to 'Gentle and sweet' (cancel)", run_restore {}, banner gone.
+
+**Safety status:** no write behaviour added or changed. MT is only read (`run_status`) and called through its public
+`cancel_profile_run` on a tap, as before; nothing of MT's is set. The only file writes remain 0.64.0's custom-theme cache.
+
+## 0.64.0 - The custom theme's art lives in the data root; history is read through it (pass 19, 2026-10-21) - TABLET-VERIFIED 00:46 (verify.sh PASS run 1)
+
+Base: 0.63.2 (on the tablet). Minor, protocol lane, FLAGGED: the skin's only file-write location moves. From John Buckman's
+review of de1app PR #369, point 2 (generated art under [data_directory]) and the data-root rule.
+
+**Write path (full).** Only `::lumen::custom::ensure_bake` writes files, only for the custom theme, only when the saved colours'
+signature differs from the stamp beside them (or a file is missing):
+- Folder: `custom::art_dir W H` = `::lumen::_skin_data_dir cache <W>x<H>` (the shared conventions' helper, verbatim):
+  `[skin_settings_directory Lumen]/cache/<W>x<H>` on de1app main, `[data_directory]/skin_settings/Lumen/...` on a core with
+  data_directory only, `[homedir]/skin_settings/Lumen/...` on older cores (the tablet's 1.46.1: /sdcard/de1plus/skin_settings/
+  Lumen/cache/1340x800, the folder upstream resolves to on Android, so a core update moves nothing). Created on demand.
+- Files: `lumen_<page>{_custom,_customl}.png` x 7 (home, settings, flow_chart, flow, message, home_glass, home_dim),
+  `lumen{_custom,_customl}.sig`, and the transient `lumen{_custom,_customl}.baking` marker (written before painting, deleted
+  after; a marker left by a bake that died refuses that set once, logs, and is deleted). Nothing else is written or deleted.
+- Readers: `::lumen::bg_ref` hands dui the FULL cache path for custom (`_page_bg_args`, `_swap_backgrounds`) and the bare
+  shipped name for dark / light; `glass_material` reads custom from the cache. Pre-0.64.0 files in skins/Lumen/<WxH>/ are never
+  read, used or deleted (they stay on old tablets; a bare custom name would have let dui find them, so none reaches dui).
+- Migration: none. The first start on a custom theme re-paints once (7-18 s, earlier entries' timings); an Auto set's other half
+  at its first flip or the picker's Done. The two stamp reads lost their bare catches (`custom::_read_stamp`: tested first,
+  channel always closed). An unwritable data root -> ERROR, flat pages, never a throw.
+Also: history (`last_shot_candidates`, the bag arrows' `_bag_source`) is read from `[::lumen::data_root]/history`
+(data_directory when present, else homedir). fonts/ and sun_zones.txt come from the skin folder taken once at load
+(`::lumen::skin_dir`), not `[homedir]/skins/Lumen` or a live `[skin_directory]`. Dark / light glass now come through
+`dui::image::find <name> 1` (owner choice): a 1340x800 folder wiped by the core updater heals on the first popup (dui rescales
+from 2560x1600; a failure is logged, popup opaque, nothing thrown), and 1280x800 tablets get dark / light glass too
+(both offline-proven only; corrected in 0.64.3).
+Tests: pass_19_offline 24/24 in three cores (OLD homedir only; UP data_directory + skin_settings_directory with a data root
+split from the code root; MID), every open / mkdir / delete / image write traced into the cache, decoy legacy files never read;
+the 0.63.2 copy fails 19. The tablet's core has no data_directory: it runs the homedir branch; the upstream branches are proven
+offline only. check_skin, pass_13/15/18 adapted (homedir scratch, dui find stub, data_root, skin_dir).
+Tablet: the first boot painted the dark half once (11.6 s) into /sdcard/de1plus/skin_settings/Lumen/cache/1340x800 (7 PNG +
+sig, no marker left); the next restart painted nothing; skins/Lumen/1340x800 was untouched (listing identical). Pages are
+pixel-identical to 0.63.2 except the version caption and the clock.
+
+**Safety status:** one write capability, MOVED (not added): the custom theme's PNG / sig / marker, now under the data root's
+skin_settings/Lumen/cache/<WxH>/; Lumen itself never writes in the skin folder (dui's own rescale of shipped art still
+does, see 0.64.3). No delete beyond its own marker; legacy files untouched.
+history/ and history_v2/ are still only read; no database is opened.
+
+## 0.63.2 - filelist.txt for the de1app build; Noto Sans Mono from Streamline (pass 18, 2026-10-21) - TABLET-VERIFIED 00:16 (verify.sh PASS run 1)
+
+Base: 0.63.1 (on the tablet; 0.63.0 and 0.63.1 now committed). Patch, protocol lane (packaging + startup font source), from John
+Buckman's review of de1app PR #369. The list and the loader land together: the list no longer ships Lumen's NotoSansMono.
+- filelist.txt (37 lines, LF, no BOM, sorted): skin.tcl, sun_zones.txt, 1280x800/icon.jpg, all 15 files of 1340x800/ and of
+  2560x1600/, fonts/Inter-{Regular,SemiBold,Bold}.ttf + Inter-LICENSE.txt (OFL). Out: docs, README / CHANGELOG / PROJECT_STATE,
+  LICENSE (owner: an SPDX GPL-3.0-or-later line in skin.tcl instead), tools/, generated art, NotoSansMono (kept in the repo for
+  hand installs, owner). .gitignore gains *_custom.png, *_customl.png, *.sig, *.baking.
+- `_load_font_families`, per family: Noto Sans Mono from skins/Streamline (both cores' misc.tcl ship it; byte-identical), then
+  Lumen fonts/, then Courier; Inter from Lumen fonts/, then skins/Streamline, then Helvetica. `file exists` before
+  add_or_get_familyname (no dui WARN), one NOTICE per face that falls back, one INFO "Lumen: fonts: ..." per boot.
+- Tests: pass_18_offline 25/25 (font layouts, register failures, 17 broken lists the new tools/check_filelist.tcl rejects;
+  the 0.63.1 loader fails P18-TABLET). Tablet: dui logs skins/Streamline/NotoSansMono-*.ttf; the settings page's 42 text
+  items are pixel-identical to a same-night 0.63.1 capture, bar the version. README: 0.63.1 note and Custom glass corrected.
+
+**Safety status:** no write behaviour added or changed. Reads: one `file exists` per font candidate under [homedir]/skins
+(the code root; upstream homedir = source_directory). No data path changed, so this pass has no data_directory branch. The
+only file writes stay the custom theme's PNG / sig / marker in skins/Lumen/<WxH>/ (to move in 0.64.0).
+
+## 0.63.1 - The starting estimate follows the bag's notes (pass 17, 2026-10-16) - TABLET-VERIFIED 13:34 (verify.sh PASS run 1)
+
+Base: 0.63.0 (on the tablet). Patch, protocol lane (the estimate cache on the 200 ms tick). For GrindAdvisor
+3.28.0, whose same-origin rung reads the loaded bag's country from its bean name AND ::settings(bean_notes).
+- Fix: the cache key (bag key + `_recal_sig`) ignored the notes, so notes typed after the bean name kept the
+  pre-notes "Start ~X" (e.g. "this profile (6 bags)") until the bag changed; GA's popup, which recomputes on
+  open, had the same-origin start. New `_notes_sig` ("-" unset, else "=" + the notes; one variable read) joins
+  the signature: `_est` compares {recal notes}. One starting_estimate per notes edit, none while unchanged.
+  GA's `origin` key was not used: it only exists after the call. Display procs untouched.
+- Tests: pass_17_offline.tcl 18/18 against the REAL GrindAdvisor 3.28.0 and its fixture (0.63.0 fails 7,
+  P17-NOTES among them: "~10.2" stays after "Ethiopia"). check_skin H gains 4 notes-cache pins.
+- Measured (Inter 16 +3%): "Likely 11.7 to 14.3 . same origin (Ethiopia, 3 bags)" 376 of 400 px, whole;
+  long countries with two-digit grinds (El Salvador, Costa Rica: 401-422 px) end in an ellipsis.
+
+**Safety status:** no new write and no write path changed. Reads: one more variable on the tick
+(::settings(bean_notes), read only); starting_estimate still once per bag key, recal log or notes change.
+
+## 0.63.0 - The starting estimate follows GrindAdvisor's recalibration log and shows its range (pass 16, 2026-10-15) - TABLET-VERIFIED 23:19 (verify.sh PASS run 1)
+
+Base: 0.62.2 (on the tablet). Minor, protocol lane (the estimate cache on the 200 ms tick). For GrindAdvisor
+3.26.0, whose starting_estimate reads every bag on today's dial through settings(grinder_recal).
+- Fix: `grind_est` cached per bag key only, so after a Save / Remove on GA's "Grinder recalibrated" page the
+  tile kept the old "Start ~X" until the bag changed or the app restarted. The cache now also holds
+  `_recal_sig` ("-" never written, else "=" + the list: one variable read, never SDB); a change makes the
+  one starting_estimate call again. `_est` returns {estimate note}; `grind_est` / `grind_est_note` read it.
+- Footer: with band_lo / band_hi (read with dict exists), "Likely 7.1 to 9.7 . this profile (6 bags)"
+  (GA's rung_txt) replaces "Starting estimate: ..."; older GA, junk or lo = hi keep the reason. Measured into
+  the new token grind_band_w 400 (Inter 16: 282 px typical, 347 widest). No start and a
+  starting_estimate_note (behind `info procs`): "Start unknown: grinder recalibrated"; GA's popup has the rest.
+- Tests: pass_16_offline.tcl 18/18 against the REAL GrindAdvisor 3.26.0 and its page's `_store` (0.62.2
+  fails 8, P16-SAVE among them: "~3.5" stays after the +5.0 Save). check_skin H gains 4 recal-cache pins.
+
+**Safety status:** no new write and no write path changed. Reads: one more variable on the tick
+(GrindAdvisor's settings(grinder_recal), read only); starting_estimate still once per bag key or log change.
+
+## 0.62.2 - The bag cycler never sources a soft-deleted shot (pass 15, 2026-10-15) - TABLET-VERIFIED 17:41 (verify.sh PASS run 3)
+
+Verify: run 1 FAIL on checks authoring (the Write tool stored "U+F011" as a raw glyph; checks.py reads
+cp1252; fixed to ASCII). Run 2 FAIL: the GA 3.25.0 session's DevBridge ga_history probe opened GA pages mid-run
+(17:23:30; the two verify runs overlapped). Run 3 (owner-approved, tablet idle) PASS; code unchanged throughout.
+Base: 0.62.1. Patch, protocol lane. Tablet 2026-10-15: right from Bam Bam onto Hai Goji
+Hambela (newest shot 20261015T130540 in SHE trash) logged "set to Goji" and switched only the chart.
+- Cause: `_bag_clocks` took the bag's newest clock from `SDB::shots_using_category`, whose aliased V_shot
+  branch has no `removed=0`. DYE `source_next_from` found no file, re-applied its stale `src_shot` (the old
+  bag), saved and returned 1. Lumen logged the switch unconditionally.
+- `_bag_source {bag}` (replaces `_bag_clocks`): `SDB::shots clock 1` (removed=0) for the bag's newest live
+  real espresso (SQL skips cleaning / calibrate; the file must exist and pass `_shot_reject_reason`). Else
+  it takes the newest live file of any kind, so cleaning-only / short-only bags stay reachable. A missing
+  file logs "is gone, skipped".
+- `cycle_bag`: after DYE, rc must be 1 AND `current_bag` must equal the wanted bag (space-normalized;
+  SHE's post-check), or the tap ERRORs. "set to" now names the source file. The chart loads that same
+  file (fallback: the 0.43.0 resolver). Nothing loads on failure. End stops and catch-code-1 are unchanged.
+- Tests: pass_15_offline.tcl 17/17 with the real DYE/SDB procs (the 0.62.1 copy fails 14). A scratch
+  replay on the pulled shots.db shows 10 bags walked truthfully. The check_skin stub moved to `_bag_source`.
+
+**Safety status:** no new write and no write path changed. The bag tap still writes the next-shot plan
+only through DYE's `source_next_from`, and now does not report it unless it took. Reads: up to 12
+history files per tap; SDB through `shots` only (no SQL of Lumen's own, no database handle).
+
 ## 0.62.1 - Sleep is the power symbol; one copy style (F23 + F25, 2026-10-02) - TABLET-VERIFIED 17:54 (verify.sh PASS run 1)
 
 Base: 0.62.0 (on the tablet). Patch: one glyph and copy. Owner 2026-10-02: "go with F23 to F26 next".

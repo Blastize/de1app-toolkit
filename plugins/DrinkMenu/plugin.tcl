@@ -534,14 +534,48 @@
 # profile and water_volume through the app's own official procs, exactly
 # as the skin's own controls do.
 #
-# SAFETY STATUS: writes ONLY this plugin's own settings.tdb, and only the
-# keys unit / favorites / hidden / custom, through DrinkMenu.tcl's single
-# `_persist` proc (validated, inside a catch). Six callers: three single
-# taps (unit toggle, Favorite, Hide/Unhide) and three editor actions each
-# behind an explicit confirmation card (save custom, save as copy, delete
-# custom). Nothing is written on load, show, navigation, mode switches or
-# keystrokes. SDB is never opened, history/ and history_v2/ are never
-# read, written, renamed or deleted.
+# v1.18.3 (Pass 52, John's de1app PR #372 review): the tap checks the
+# drink's profile link BEFORE the core's select_profile (valid_profile_fn
+# + _profile_file_exists via _data_root, the core's own path string). A
+# missing or invalid link is refused with a NOTICE and sets, saves and
+# sends nothing. Found: the core resets profile settings before its own
+# file check, and the bundled Graphical Flow Calibrator wraps
+# select_profile and drops its -1, so a stale link used to report
+# "Profile set" and save and send half-reset settings. The description
+# below now says what To machine does; v1.10.0 to v1.18.2 understated it.
+#
+# v1.18.4 (Pass 53): the card photos and cup sprites are painted on each
+# page's first open (its load, before it appears) instead of at app start
+# (~2.3 s and ~5.9 MB saved at every start). In memory only; no write.
+#
+# v1.18.5 (Pass 54): fixes 1.18.4 for a plugin enabled mid-session, whose
+# pages dui sets up inside their first show (after load): those setups
+# paint at setup again, as v1.18.3 did; pages set up at app start stay lazy.
+# v1.18.6 (Pass 55): a refused cup pair at fill time takes update_cup's
+# fallback; the card/cup totals log only when app start painted every page.
+# v1.18.7 (Pass 56): the editor's vessel picker shows each cup's sprites
+# only (update_cup after the mode shows them), no canvas fallback on top.
+# v1.18.8 (Pass 57): release prep for de1app PR #372; comments and docs
+# only, no behaviour change.
+#
+# v1.19.0 (Pass 58, owner 2026-10-22: "just a menu with customizable
+# drinks"): "To machine" (v1.10.0 to v1.18.8: a drink's linked profile and
+# hot water applied to the app and sent to the machine) and the editor's
+# profile link are REMOVED. A legacy profile_fn / profile_title on a saved
+# custom drink is ignored and never rewritten. Description back to the
+# truth: it only shows drinks.
+#
+# SAFETY STATUS: writes ONLY its own settings file, through `plugins
+# save_settings`: the keys unit / favorites / hidden / custom, through
+# DrinkMenu.tcl's single `_persist` proc (validated, inside a catch). Six
+# callers: three single taps (unit toggle, Favorite, Hide/Unhide) and
+# three editor actions each behind an explicit confirmation card (save
+# custom, save as copy, delete custom). It never changes the app's
+# settings or profile and never talks to the machine (no select_profile,
+# save_settings, save_settings_to_de1 or ::settings write). Nothing is
+# written on load, show, navigation, mode switches or keystrokes. SDB is
+# never opened, history/ and history_v2/ are never read, written, renamed
+# or deleted.
 #
 # Manifest order matters: metadata first, so a failure anywhere below can
 # never leave the plugin without a version (the core drops a peeked plugin
@@ -557,9 +591,9 @@ namespace eval ::plugins::DrinkMenu {
     variable author      "Blastize"
     variable contact     "n/a"
     # Bare number, no "v" prefix (the core's startup log prepends one).
-    variable version     "1.18.2"
+    variable version     "1.19.0"
     variable name        "Drink Menu"
-    variable description "Espresso drinks drawn as cups with their layers, ratio and method steps; favorites and custom drinks. Writes only its own settings file."
+    variable description "A menu of espresso drinks drawn as cups, with favorites and your own custom drinks. It only shows drinks and never changes the machine's settings."
 
     # ---- Settings defaults ----
     # Each key is set only if missing: the plugin framework creates this
@@ -614,6 +648,6 @@ proc ::plugins::DrinkMenu::preload {} {
 
 # Called by the framework when the plugin is enabled / on startup.
 proc ::plugins::DrinkMenu::main {} {
-    catch { msg "DrinkMenu: started v$::plugins::DrinkMenu::version (menu + detail + favorites/hide + editor; presets are read-only, editing one makes a custom copy; writes unit/favorites/hidden on tap and custom behind confirmation, all to its own settings.tdb; no other data access)" }
+    catch { msg "DrinkMenu: started v$::plugins::DrinkMenu::version (menu + detail + favorites/hide + editor; presets are read-only, editing one makes a custom copy; saves unit/favorites/hidden on tap and custom drinks after confirmation to its own settings file; never changes the app's settings or the machine)" }
     return
 }

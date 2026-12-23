@@ -5,9 +5,18 @@
 # shot (and the one before it) from SDB and shows a popup recommending your
 # next grind setting. You never enter anything by hand.
 #
-# It is strictly READ-ONLY: it opens the shot database read-only (or reuses an
-# existing connection for SELECTs only) and never writes, deletes, or alters
-# the schema.
+# It never edits shot history or SDB itself: it reads shots through SDB's own
+# connection (or SDB's file, opened read-only), SELECTs only, and never
+# inserts, deletes, or alters the schema. It writes only its own settings
+# (through the core's plugin settings) and last_recommendation.tdb, both under
+# the data root; Advanced > Recalculate from history asks SDB to resync its
+# own database.
+#
+# Disabling it under Extensions takes its traces off at the next idle (a
+# moment after the tap) and re-enabling puts them back, without GA needing a
+# restart (the core calls nothing on disable, so it watches
+# ::settings(enabled_plugins) itself, a trace that stays for the session; see
+# _sync_hooks / unhook).
 #
 # Install path:  de1plus/plugins/GrindAdvisor/
 #
@@ -19,9 +28,9 @@ set plugin_name "GrindAdvisor"
 namespace eval ::plugins::GrindAdvisor {
     variable author      "Blastize"
     variable contact     "n/a"
-    variable version     "3.24.0"
+    variable version     "3.37.0"
     variable name        "Grind Advisor"
-    variable description  "Reads your latest shot from SDB and recommends your next grind. Read-only, no manual entry."
+    variable description  "Recommends your next grind from your shots in SDB, nothing to type. Never edits shot history or SDB itself; Recalculate asks SDB to resync."
 
     # ---- Defaults (no manual per-shot entry required) ----
     # These are tunable but ship with the values from the spec. We set each key
@@ -86,12 +95,21 @@ proc ::plugins::GrindAdvisor::preload {} {
 # Called by the framework when the plugin is enabled / on startup.
 proc ::plugins::GrindAdvisor::main {} {
     variable settings
+    variable _mark_after
     # Pick up any persisted overrides if the framework stored them, then make
     # sure every key has a value (load_settings may not include all of them).
     catch { plugins load_settings GrindAdvisor }
     apply_defaults
     load_last_recommendation
     register_shot_complete_hook
+    # v3.31.2: only shots that finish after GA starts may pop. main runs at
+    # app start and when GA is first enabled mid-session (the core's enable
+    # loads it), so the newest valid espresso so far (maybe pulled while GA
+    # was off) is marked as shown (the saved rec's id above may be older). At
+    # idle: the app has finished starting and SDB has opened its database.
+    # v3.31.3: the id is kept so unhook can cancel it, and the newest rec is
+    # saved quietly whenever its id differs from the saved rec's.
+    set _mark_after [after idle ::plugins::GrindAdvisor::_mark_latest_shown]
     catch { msg "GrindAdvisor: started (target [_setting target_time 28.0]s)" }
     return
 }

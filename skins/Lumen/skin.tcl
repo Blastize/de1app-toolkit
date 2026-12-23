@@ -5,14 +5,27 @@ package require de1plus 1.0
 #  LUMEN  --  a glass dashboard skin for the Decent DE1
 #
 #  Author:  Blastize
-#  Version: 0.62.1  (F23 one copy style: the real ellipsis and the middle
-#                    dot; F25 the taskbar's Sleep is the power symbol;
-#                    see `variable version`)
+#  SPDX-License-Identifier: GPL-3.0-or-later
+#  Version: 0.68.0  (a bag arrow also sets the next-shot grind to that
+#                    bag's grind; see
+#                    `variable version`)
 #
 #
 #
 #  SAFETY STATUS: no database is opened. Nothing in history/ or history_v2/
 #  is written, renamed or deleted -- ever, in any version.
+#
+#  FILE WRITES (0.64.0): Lumen's own writes are only the custom theme's
+#  generated backgrounds, their .sig stamp and the transient .baking marker,
+#  under [skin_settings_directory Lumen]/cache/<W>x<H>/ (= <data root>/
+#  skin_settings/Lumen/cache/..., see ::lumen::_skin_data_dir); Lumen never
+#  writes inside the skin folder.
+#  Separately, dui writes there for every skin: shipped art asked for by
+#  bare name (page backgrounds, the dark / light glass) that is missing at
+#  this screen size is rescaled from 2560x1600 by dui::image::find and saved
+#  to [image_cache_dir_for skins/Lumen]/<W>x<H> -- skins/Lumen/<W>x<H> on
+#  the tablet's 1.46.1 core (no image_cache_dir_for) and on de1app main
+#  while the data and code roots are one folder (every platform today).
 #
 #  READ access is limited to history/*.shot files, read one at a time and
 #  only when a shot is being SELECTED for the home page (startup, a bag
@@ -108,7 +121,15 @@ package require de1plus 1.0
 #############################################################################
 
 namespace eval ::lumen {
-    variable version "0.62.1"
+    variable version "0.68.0"
+
+    # 0.64.0: this skin's own folder, taken once while skin.tcl is sourced
+    # (gui.tcl sources [skin_directory]/skin.tcl). Shipped read-only assets
+    # (fonts/, sun_zones.txt) are read from here. Not [skin_directory]: that
+    # reads the live ::settings(skin), which the skin picker rewrites while
+    # the owner browses other skins.
+    variable skin_dir [file join [homedir] skins Lumen]
+    if { [info script] ne "" } { set skin_dir [file dirname [file normalize [info script]]] }
 
     variable C        ;# colour tokens
     array set C {}
@@ -488,6 +509,46 @@ proc ::lumen::app_screen {} {
     return [list [expr {int($w)}] [expr {int($h)}]]
 }
 
+# 0.64.0 (de1app PR #369 review): user data goes through the app's data
+# root. de1app main (since e14b7d0, 2026-06-23) has data_directory; older
+# cores (stable v1.46.1, this tablet) have only homedir. Both name the same
+# folder on every platform today; packaged read-only builds will split
+# them. Code-root reads (standard_includes.tcl, skins/Streamline fonts)
+# stay on homedir. Never throws.
+proc ::lumen::data_root {} {
+    if {[llength [info commands ::data_directory]]} { return [::data_directory] }
+    return [homedir]
+}
+
+# Lumen's writable folder (optional sub-path), exactly what upstream
+# skin_settings_directory returns (utils.tcl:863-867): <data root>/
+# skin_settings/Lumen. Copied verbatim from the shared conventions
+# (passes/Lumen/john_review_2026-10-15.json, recommended_helper).
+proc ::lumen::_skin_data_dir {args} {
+    if {[llength [info commands ::skin_settings_directory]]} {
+        set d [file join [::skin_settings_directory Lumen] {*}$args]
+    } elseif {[llength [info commands ::data_directory]]} {
+        set d [file join [::data_directory] skin_settings Lumen {*}$args]
+    } else {
+        set d [file join [::homedir] skin_settings Lumen {*}$args]
+    }
+    if {![file isdirectory $d]} { file mkdir $d }
+    return $d
+}
+
+# 0.64.2 (de1app PR #369 review, point 4): is plugin `name` running? At
+# startup the core sources (peeks) EVERY installed plugin but loads only the
+# enabled ones, so a disabled SDB or DYE still has its procs -- and calling
+# them reaches settings it never set up (SDB: settings(db_path), an ERROR at
+# every home show in a default build, where SDB ships disabled). `plugins
+# loaded` is the core's own answer (both cores, plugins.tcl). With no
+# plugins API at all (headless harnesses) the per-proc checks at each call
+# site decide, as before. Strict 0 / 1; never throws.
+proc ::lumen::plugin_on { name } {
+    if { ![llength [info commands ::plugins]] } { return 1 }
+    return [string is true -strict [plugins loaded $name]]
+}
+
 proc ::lumen::_init_layout {} {
     variable L
     array unset L
@@ -787,6 +848,9 @@ proc ::lumen::_init_layout {} {
     # dot, U+25CF at the caption size, is 15 px wide in Inter; the rest is
     # a word space).
     set L(band_dot_dx)  22
+    # 0.63.0: the footer's text budget from gx (40): "Curve" (anchor ne at
+    # 512, 43 px at the caption size) starts near 469, less an lg gap.
+    set L(grind_band_w) 400
 
     set L(pad_x)     24        ;# inner padding of a tile
     set L(pad_y)     20
@@ -1009,28 +1073,45 @@ proc ::lumen::_load_font_families {} {
         if { $fam ne "" } { set F(symbol) $fam ; set F(symbol_ok) 1 }
     }
 
-    set dir "[homedir]/skins/Lumen/fonts"
-
-    foreach {key file} {
-        sans      Inter-Regular.ttf
-        sans_semi Inter-SemiBold.ttf
-        sans_bold Inter-Bold.ttf
-        mono      NotoSansMono-SemiBold.ttf
-        mono_bold NotoSansMono-ExtraBold.ttf
-    } {
-        if { [catch {
-            set fam [::dui::font::add_or_get_familyname [file join $dir $file]]
-        } err] } {
-            msg -NOTICE "Lumen: could not register $file ($err); falling back"
-            continue
-        }
-        if { $fam ne "" } {
+    # 0.63.2 (de1app PR #369 review): Noto Sans Mono comes from the copy the
+    # app already ships for Streamline (both cores' misc.tcl package
+    # skins/Streamline/NotoSansMono-*.ttf; byte-identical to Lumen's), so a
+    # de1app build carries one copy. Lumen's own fonts/ copy is the second
+    # choice (standalone installs, tablets that still have it). Inter keeps
+    # Lumen's own build first; Streamline's Inter is a different build of
+    # the same family and only a fallback. A candidate is offered to dui
+    # only when its file exists (no "can't find font file" WARN); one INFO
+    # line names where each family came from.
+    set own [list [file join $::lumen::skin_dir fonts] "Lumen fonts/"]
+    set app [list [file join [homedir] skins Streamline] "Streamline"]
+    set where {}
+    foreach {key file dirs} [list \
+        sans      Inter-Regular.ttf          [list $own $app] \
+        sans_semi Inter-SemiBold.ttf         [list $own $app] \
+        sans_bold Inter-Bold.ttf             [list $own $app] \
+        mono      NotoSansMono-SemiBold.ttf  [list $app $own] \
+        mono_bold NotoSansMono-ExtraBold.ttf [list $app $own] ] {
+        set why {}
+        foreach cand $dirs {
+            lassign $cand dir src
+            set path [file join $dir $file]
+            if { ![file exists $path] } { lappend why "$src: no file" ; continue }
+            if { [catch { set fam [::dui::font::add_or_get_familyname $path] } err] } {
+                lappend why "$src: $err"
+                continue
+            }
+            if { $fam eq "" } { lappend why "$src: no family name" ; continue }
             set F($key) $fam
             set F(${key}_ok) 1
-        } else {
-            msg -NOTICE "Lumen: no family name for $file; falling back"
+            lappend where "$file from $src"
+            break
+        }
+        if { !$F(${key}_ok) } {
+            msg -NOTICE "Lumen: $file not registered ([join $why {; }]); falling back to $F($key)"
+            lappend where "$file -> $F($key)"
         }
     }
+    msg -INFO "Lumen: fonts: [join $where {, }]"
 
     # Several weights of one typeface can register under a SINGLE family
     # name. On this tablet Inter-Bold.ttf reports family "Inter" -- exactly
@@ -1292,6 +1373,12 @@ proc ::lumen::draw_de1_icon { page cx cy size color } {
 #  only, and only touches the canvas when the value actually changed. So
 #  these must stay cheap and must never touch the filesystem.
 #
+#  0.64.8: and they never catch a failure they expect. A swallowed catch still
+#  sets ::errorInfo, and the core's BLE runner prints a stale one as "BLE error
+#  info ..." (de1_comms.tcl ~120) -- five a second here. The state is tested
+#  first instead (info exists / info commands / _is_num); a failure that is
+#  not expected reaches dui, which logs it once per item.
+#
 #  In particular: GrindAdvisor's own load_last_recommendation reads a file.
 #  We never call it. Its plugin.tcl already calls it once at load, and
 #  save_last_recommendation keeps the in-memory dict current, so reading the
@@ -1309,10 +1396,20 @@ proc ::lumen::data::_s { name {default ""} } {
     return $default
 }
 
+# 0.64.8: a number expr and format accept. `string is double` also takes
+# NaN, which both refuse, and no number contains "nan". 0.64.9: and only a
+# FINITE one: "Inf", "-Infinity" and an overflow such as "1e400" (read as
+# inf) pass `string is double` too, and inf - inf or inf / inf raise in
+# expr (last_ratio, next_ratio and grind_delta did, on the tick).
+proc ::lumen::data::_is_num { v } {
+    if { ![string is double -strict $v] || [string match -nocase *nan* $v] } { return 0 }
+    set d [expr {double($v)}]
+    return [expr {$d >= -1.7976931348623157e308 && $d <= 1.7976931348623157e308}]
+}
+
 proc ::lumen::data::_is_pos { v } {
-    if { $v eq "" } { return 0 }
-    if { [catch { set ok [expr {double($v) > 0}] }] } { return 0 }
-    return $ok
+    if { ![_is_num $v] } { return 0 }
+    return [expr {double($v) > 0}]
 }
 
 # 0.62.1 (F23, one copy style across the toolkit): the characters the
@@ -1353,9 +1450,8 @@ proc ::lumen::data::_short_reason { s } {
 }
 
 proc ::lumen::data::_num { v {dp 1} {default "--"} } {
-    if { $v eq "" } { return $default }
-    if { [catch { set out [format "%.${dp}f" $v] }] } { return $default }
-    return $out
+    if { ![_is_num $v] } { return $default }
+    return [format "%.${dp}f" $v]
 }
 
 # ---------------------------------------------------------------- grind ---
@@ -1384,16 +1480,18 @@ proc ::lumen::data::grind_rec {} {
     # recommendation was about a different bag and cleared the tile -- but a
     # bag you cycle back to has its own history and its own regression, and
     # throwing that away was the wrong call.
+    # 0.64.4: a peeked-but-disabled Grind Advisor has these procs too.
+    if { ![::lumen::plugin_on GrindAdvisor] } { return {} }
     if { [info procs ::plugins::GrindAdvisor::recommendation_for_current_bag] ne "" } {
         if { ![catch { set rec [::plugins::GrindAdvisor::recommendation_for_current_bag] } err] } {
+            _tick_err "could not get the recommendation for this bag" ""
             if { $rec eq "" } { return {} }
-            if { ![catch { dict size $rec }] \
-              && [dict exists $rec ok] && [dict get $rec ok] } {
+            if { [_is_dict $rec] && [dict exists $rec ok] && [string is true -strict [dict get $rec ok]] } {
                 return $rec
             }
             return {}
         }
-        msg -ERROR "Lumen: could not get the recommendation for this bag: $err"
+        _tick_err "could not get the recommendation for this bag" $err
     }
 
     # Fallbacks for older Grind Advisor builds, in descending order of
@@ -1402,15 +1500,47 @@ proc ::lumen::data::grind_rec {} {
     if { ![info exists ::plugins::GrindAdvisor::last_recommendation] } { return {} }
     set rec $::plugins::GrindAdvisor::last_recommendation
     if { $rec eq "" } { return {} }
-    if { [catch { dict size $rec }] } { return {} }
-    if { ![dict exists $rec ok] || ![dict get $rec ok] } { return {} }
+    if { ![_is_dict $rec] } { return {} }
+    if { ![dict exists $rec ok] || ![string is true -strict [dict get $rec ok]] } { return {} }
     if { [info procs ::plugins::GrindAdvisor::last_recommendation_is_current] ne "" } {
-        if { [catch { set cur [::plugins::GrindAdvisor::last_recommendation_is_current] }] } {
+        if { [catch { set cur [::plugins::GrindAdvisor::last_recommendation_is_current] } err] } {
+            _tick_err "could not ask Grind Advisor whether its saved recommendation is current" $err
             return $rec
         }
-        if { !$cur } { return {} }
+        _tick_err "could not ask Grind Advisor whether its saved recommendation is current" ""
+        if { [string is false -strict $cur] } { return {} }
     }
     return $rec
+}
+
+# 0.64.6: a value another plugin handed over is a usable dict -- tested,
+# not caught (`catch { dict size }` on junk left errorInfo dirty, on the
+# 200 ms tick). Compiled inside a proc, Tcl 8.6's `string is list` on a
+# non-list ALSO leaves errorInfo set, so the two globals are put back.
+proc ::lumen::data::_is_dict { v } {
+    set keep {}
+    foreach g {errorInfo errorCode} {
+        if { [info exists ::$g] } { lappend keep $g [set ::$g] }
+    }
+    set ok [expr {[string is list $v] && [llength $v] % 2 == 0}]
+    foreach {g val} $keep { set ::$g $val }
+    return $ok
+}
+
+# 0.64.6: an error from another plugin on the 200 ms tick, logged ONCE per
+# distinct message (a failing call used to log five times a second, or --
+# the bare catches -- never); "" forgets it once the call works again, so a
+# later failure is logged afresh. `what` is the message's fixed part.
+proc ::lumen::data::_tick_err { what err } {
+    variable tick_errs
+    if { ![info exists tick_errs] } { set tick_errs [dict create] }
+    if { $err eq "" } {
+        if { [dict exists $tick_errs $what] } { dict unset tick_errs $what }
+        return
+    }
+    if { [dict exists $tick_errs $what] && [dict get $tick_errs $what] eq $err } { return }
+    dict set tick_errs $what $err
+    msg -ERROR "Lumen: $what: $err"
 }
 
 proc ::lumen::data::_g { rec key {default ""} } {
@@ -1433,36 +1563,98 @@ proc ::lumen::data::_g { rec key {default ""} } {
 # 200 ms tick (GrindAdvisor README, v3.7.0); the one SDB read happens on
 # the first tick after the key changes, then the dict is served from here.
 # A cached MISS ({}) is cached too, or a bag with no candidates would
-# re-read SDB five times per second. The cache never needs invalidating
-# beyond the key change: the moment the bag gets its first shot,
-# recommendation_for_current_bag returns a real rec, every accessor
+# re-read SDB five times per second. The moment the bag gets its first
+# shot, recommendation_for_current_bag returns a real rec, every accessor
 # prefers it, and the estimate is simply never consulted again.
+#
+# 0.63.0: the key alone went stale. GrindAdvisor 3.26.0 reads every bag on
+# today's grinder dial through its recalibration log,
+# settings(grinder_recal), which its "Grinder recalibrated" page writes on
+# Save and Remove -- and after either the tile kept the old "Start ~X"
+# until the bag changed or the app restarted. The cache now holds the log
+# it was computed under too (_recal_sig: a variable read, never SDB), so
+# the first tick after a Save or Remove makes the one SDB read again.
+#
+# 0.63.1: GrindAdvisor 3.28.0 also reads the loaded bag's notes
+# (::settings(bean_notes)): a country there ("Ethiopia") can start a new
+# bag from the owner's bags of that origin. The notes are not in the bag
+# key, so notes typed after the bean name kept the pre-notes start on the
+# tile while GrindAdvisor's popup (it recomputes on open) had the new one.
+# The signature now holds the notes too (_notes_sig, again one variable
+# read): one SDB read per notes edit, none while they stay the same. Not
+# the estimate's `origin` key -- that is only known after the call.
+# GrindAdvisor 3.29.0 removed the origin rung again: the notes no longer
+# move the estimate, so a notes edit now costs one redundant read with an
+# identical answer. Kept: harmless, and right again should the estimate
+# ever read the notes.
 namespace eval ::lumen::data {
     variable est_key ""
+    variable est_sig ""
     variable est_val {}
+    variable est_note ""
 }
 
-proc ::lumen::data::grind_est {} {
+# GrindAdvisor's recalibration log as the estimate sees it: "-" while the
+# setting has never been written (GrindAdvisor's owner seed applies then),
+# else "=" and the stored list. Unset, or set to the empty list by a last
+# Remove, are different logs and so different signatures.
+proc ::lumen::data::_recal_sig {} {
+    if { ![info exists ::plugins::GrindAdvisor::settings(grinder_recal)] } { return "-" }
+    return "=$::plugins::GrindAdvisor::settings(grinder_recal)"
+}
+
+# The loaded bag's notes as GrindAdvisor reads them (its
+# _current_bean_notes), in _recal_sig's form: "-" unset, else "=" + text.
+proc ::lumen::data::_notes_sig {} {
+    if { ![info exists ::settings(bean_notes)] } { return "-" }
+    return "=$::settings(bean_notes)"
+}
+
+# {estimate note}: the estimate dict or {}, and -- only when it is {} --
+# GrindAdvisor 3.26.0's starting_estimate_note ("" unless a recalibration
+# of unknown size left no start). The note is the plugin's state after
+# ITS last starting_estimate call, so it is read right after this one and
+# cached with it.
+proc ::lumen::data::_est {} {
     variable est_key
+    variable est_sig
     variable est_val
-    if { [info procs ::plugins::GrindAdvisor::starting_estimate] eq "" } { return {} }
-    if { [info procs ::plugins::GrindAdvisor::current_bag_key] eq "" } { return {} }
-    if { [catch { set ck [::plugins::GrindAdvisor::current_bag_key] }] } { return {} }
-    if { $ck eq "" } { return {} }
-    if { $ck eq $est_key } { return $est_val }
+    variable est_note
+    if { ![::lumen::plugin_on GrindAdvisor] } { return {{} {}} }
+    if { [info procs ::plugins::GrindAdvisor::starting_estimate] eq "" } { return {{} {}} }
+    if { [info procs ::plugins::GrindAdvisor::current_bag_key] eq "" } { return {{} {}} }
+    if { [catch { set ck [::plugins::GrindAdvisor::current_bag_key] } err] } {
+        _tick_err "could not read Grind Advisor's bag key" $err
+        return {{} {}}
+    }
+    _tick_err "could not read Grind Advisor's bag key" ""
+    if { $ck eq "" } { return {{} {}} }
+    set sig [list [_recal_sig] [_notes_sig]]
+    if { $ck eq $est_key && $sig eq $est_sig } { return [list $est_val $est_note] }
     set est_key $ck
+    set est_sig $sig
     set est_val {}
+    set est_note ""
     if { [catch { set e [::plugins::GrindAdvisor::starting_estimate] } err] } {
         msg -ERROR "Lumen: starting_estimate failed: $err"
-        return {}
+        return {{} {}}
     }
-    if { $e ne "" && ![catch { dict size $e }] \
+    if { $e ne "" && [_is_dict $e] \
       && [dict exists $e grind] && [dict exists $e label] \
       && [dict exists $e reason] } {
         set est_val $e
     }
-    return $est_val
+    if { $est_val eq "" && [info procs ::plugins::GrindAdvisor::starting_estimate_note] ne "" } {
+        if { [catch { set est_note [::plugins::GrindAdvisor::starting_estimate_note] } err] } {
+            msg -ERROR "Lumen: starting_estimate_note failed: $err"
+            set est_note ""
+        }
+    }
+    return [list $est_val $est_note]
 }
+
+proc ::lumen::data::grind_est {} { return [lindex [_est] 0] }
+proc ::lumen::data::grind_est_note {} { return [lindex [_est] 1] }
 
 # The tile's header label. Static "RECOMMENDED GRIND" until 0.38.0, now an
 # accessor purely so an estimate is never captioned "Recommended"
@@ -1479,8 +1671,8 @@ proc ::lumen::data::grind_header {} {
 # the rounding step needs them (a 0.25 step: 3.25 read "3.2" here while the
 # popup said 3.25).
 proc ::lumen::data::_grind_num { v } {
-    if { $v eq "" } { return "--" }
-    if { [catch { set two [format %.2f $v] }] } { return "--" }
+    if { ![_is_num $v] } { return "--" }
+    set two [format %.2f $v]
     if { [string index $two end] eq "0" } { return [format %.1f $v] }
     return $two
 }
@@ -1492,6 +1684,24 @@ proc ::lumen::data::grind_next {} {
     set est [grind_est]
     if { $est ne "" } { return "~[_grind_num [dict get $est grind]]" }
     return "--"
+}
+
+# 0.68.0: the number grind_next shows for the loaded bag, as a plain grind
+# setting (no "~"), or "" when the tile has none ("--"). The bag's own
+# recommendation first, else its starting estimate (owner decision
+# 2026-12-20: "follow estimates"). For a tap (act::grind_follow_bag), not
+# the tick.
+proc ::lumen::data::grind_target {} {
+    set rec [grind_rec]
+    if { $rec ne "" } {
+        set v [_g $rec next]
+    } else {
+        set est [grind_est]
+        if { $est eq "" } { return "" }
+        set v [dict get $est grind]
+    }
+    if { ![_is_num $v] } { return "" }
+    return [_grind_num $v]
 }
 
 # GrindAdvisor 3.19.0's plain words (rec key `plain`), or "" on an older
@@ -1514,8 +1724,9 @@ proc ::lumen::data::grind_delta {} {
     if { $move ne "" } { return $move }
     set from [_g $rec grind]
     set to   [_g $rec next]
-    if { $from eq "" || $to eq "" } { return "" }
-    if { [catch { set d [expr {double($to) - double($from)}] }] } { return "" }
+    if { ![_is_num $from] || ![_is_num $to] } { return "" }
+    set d [expr {double($to) - double($from)}]
+    if { ![_is_num $d] } { return "" }
     if { abs($d) < 0.05 } { return [translate "keep this grind"] }
     if { $d < 0 } { return "[translate {finer by}] [_grind_num [expr {abs($d)}]]" }
     return "[translate {coarser by}] [_grind_num [expr {abs($d)}]]"
@@ -1546,6 +1757,31 @@ proc ::lumen::data::grind_method {} {
     return ""
 }
 
+# 0.63.0: a starting estimate's footer. GrindAdvisor 3.26.0 adds the band
+# its source bags spread over (band_lo / band_hi, ~80%), so the footer says
+# "Likely 6.4 to 9.9 . same roaster (4 bags)" -- the header, the chip and
+# the hero's "~" already say "estimate", which is all the old
+# "Starting estimate: ..." added. Never "Recommended" (GrindAdvisor's
+# contract for estimates). Without the band keys (an older GrindAdvisor),
+# or with junk in them, the reason as before. Measured into the footer's
+# budget, grind_band_w. Inter 16 px +3% (the tablet's advances): "Likely
+# 7.1 to 9.7 . this profile (6 bags)" 282 px, as wide as the reason it
+# replaces (286); "Likely 16.25 to 19.75 . same roaster (12 bags)" 347.
+proc ::lumen::data::_est_footer { est } {
+    set s [dict get $est reason]
+    if { [dict exists $est band_lo] && [dict exists $est band_hi] } {
+        set lo [_grind_num [dict get $est band_lo]]
+        set hi [_grind_num [dict get $est band_hi]]
+        if { $lo ne "--" && $hi ne "--" && $lo ne $hi } {
+            set s "[translate Likely] $lo [translate to] $hi"
+            if { [dict exists $est rung_txt] && [dict get $est rung_txt] ne "" } {
+                append s " [::lumen::glyph dot] [dict get $est rung_txt]"
+            }
+        }
+    }
+    return [::lumen::_fit_text $s $::lumen::L(font_caption) $::lumen::L(grind_band_w) 48]
+}
+
 # The footer: how many shots the number stands on, beside the confidence
 # dot -- "4 of 5 shots on this bag" when GrindAdvisor left an off-target
 # shot out of the fit (its n against bag_shot), "1 shot on this bag" on a
@@ -1555,10 +1791,14 @@ proc ::lumen::data::grind_band {} {
     set rec [grind_rec]
     if { $rec eq "" } {
         # 0.38.0: GrindAdvisor's reason string names the estimate's source
-        # rung -- "Starting estimate: same roaster (4 bags)". Worst case is
-        # 44 chars; the 48 ellipsis is a guard, not a working truncation.
+        # rung -- "Starting estimate: same roaster (4 bags)". 0.63.0: with
+        # GrindAdvisor 3.26.0's band, the likely range instead (_est_footer).
         set est [grind_est]
-        if { $est ne "" } { return [_ellipsis [dict get $est reason] 48] }
+        if { $est ne "" } { return [_est_footer $est] }
+        # 0.63.0: no start because a recalibration's size is unknown. The
+        # tile names why in Lumen's words; GrindAdvisor's full note (and
+        # what to do about it) is in its popup, one tap away.
+        if { [grind_est_note] ne "" } { return [translate "Start unknown: grinder recalibrated"] }
         return ""
     }
     set n  [_g $rec n]
@@ -1714,9 +1954,9 @@ proc ::lumen::data::last_yield {} {
 }
 
 proc ::lumen::data::last_time {} {
-    if { [catch { set n [espresso_elapsed length] }] } { return "--" }
-    if { $n <= 0 } { return "--" }
-    if { [catch { set t [espresso_elapsed range end end] }] } { return "--" }
+    if { ![llength [info commands espresso_elapsed]] } { return "--" }
+    if { [espresso_elapsed length] <= 0 } { return "--" }
+    set t [espresso_elapsed range end end]
     # A cleared series reads 0.0 at idle; that is "no shot", not a 0.0s shot.
     if { ![_is_pos $t] } { return "--" }
     return [_num $t 1]
@@ -1728,7 +1968,9 @@ proc ::lumen::data::last_ratio {} {
     set d [_dose_raw]
     set y [_yield_raw]
     if { ![_is_pos $d] || ![_is_pos $y] } { return "--" }
-    if { [catch { set r [expr {double($y) / double($d)}] }] } { return "--" }
+    set r [expr {double($y) / double($d)}]
+    # 0.64.9: a tiny dose can still overflow the quotient to inf.
+    if { ![_is_num $r] } { return "--" }
     # One decimal, matching the NEXT SHOT card (0.43.1; was two).
     return [format "1:%.1f" $r]
 }
@@ -1746,9 +1988,21 @@ proc ::lumen::data::last_ratio_note {} {
 #
 # DYE stages next-shot values in ::plugins::DYE::settings(next_*) and falls
 # back to the core ::settings. We do the same, so the strip still works with
-# DYE disabled.
+# DYE disabled. 0.64.4: "disabled" includes installed-but-off -- the core
+# peeks DYE and loads its saved settings, so stale next_* values exist then.
+# 0.64.6: and "loaded" without DYE's code: on a desktop core peek never
+# sources DYE (Android / undroid only) but still loads its settings, and an
+# enabled DYE then counts as loaded. dye_live needs both.
+
+# DYE counts as loaded (plugin_on: it was enabled when the app started)
+# AND its code ran (DYE's public open proc exists).
+proc ::lumen::data::dye_live {} {
+    if { ![::lumen::plugin_on DYE] } { return 0 }
+    return [expr {[info procs ::plugins::DYE::open] ne ""}]
+}
 
 proc ::lumen::data::_dye { field } {
+    if { ![dye_live] } { return "" }
     if { ![info exists ::plugins::DYE::settings(next_$field)] } { return "" }
     return [string trim [set ::plugins::DYE::settings(next_$field)]]
 }
@@ -1892,6 +2146,12 @@ proc ::lumen::data::next_grind {} {
     return $v
 }
 
+# A stepper's step, as the link over its + pill reads it (0.65.0 grind,
+# 0.66.0 dose and yield).
+proc ::lumen::data::step_label { key } {
+    return "[translate {Step}] [::lumen::step_of $key]"
+}
+
 proc ::lumen::data::next_dose {} {
     return [_num [_s ::settings(grinder_dose_weight)] 1]
 }
@@ -1916,7 +2176,8 @@ proc ::lumen::data::next_ratio {} {
     set d [_s ::settings(grinder_dose_weight)]
     set y [_target_raw]
     if { ![_is_pos $d] || ![_is_pos $y] } { return "--" }
-    if { [catch { set r [expr {double($y) / double($d)}] }] } { return "--" }
+    set r [expr {double($y) / double($d)}]
+    if { ![_is_num $r] } { return "--" }
     return [format "1:%.1f" $r]
 }
 
@@ -1961,9 +2222,10 @@ proc ::lumen::data::last_profile {} {
 # (a cleared vector reads length 1 with a leading 0, so <= 1 is empty).
 # In-memory BLT reads only; no file, no plugin.
 proc ::lumen::data::_vec_last { vec } {
-    if { [catch { set n [$vec length] }] || $n <= 1 } { return "" }
-    if { [catch { set v [$vec range end end] }] } { return "" }
-    if { ![string is double -strict $v] } { return "" }
+    if { ![llength [info commands $vec]] } { return "" }
+    if { [$vec length] <= 1 } { return "" }
+    set v [$vec range end end]
+    if { ![_is_num $v] } { return "" }
     return $v
 }
 
@@ -2018,8 +2280,8 @@ proc ::lumen::data::target_yield_note {} {
 # Blank once the chart has data. An empty BLT graph autoscales x to
 # -0.1..0.1, which reads as a broken chart rather than an empty one.
 proc ::lumen::data::chart_empty_note {} {
-    if { [catch { set n [espresso_elapsed length] }] } { return "" }
-    if { $n > 1 } { return "" }
+    if { ![llength [info commands espresso_elapsed]] } { return "" }
+    if { [espresso_elapsed length] > 1 } { return "" }
     # 0.62.1 (F23): fact . next step, a middle dot (was a spaced hyphen).
     return "[translate {No shot data yet}] [::lumen::glyph dot] [translate {pull a shot}]"
 }
@@ -2061,28 +2323,31 @@ proc ::lumen::data::_sane_secs { v } {
 #
 # Integer division throughout, matching the core's own timer procs, so the
 # display truncates rather than rounding up at the half second.
+#
+# 0.64.8: a missing timer is routine -- clear_espresso_timers unsets the whole
+# ::timers array at load and at every shot start (vars.tcl:350-374), so the
+# steam, water and flush keys are gone until that flow next runs -- and so is
+# a page never shown yet. Both are tested, not caught.
 proc ::lumen::data::_flow_secs { page start_key stop_key } {
     set st 0 ; set sp 0
-    catch { set st $::timers($start_key) }
-    catch { set sp $::timers($stop_key) }
+    if { [info exists ::timers($start_key)] } { set st $::timers($start_key) }
+    if { [info exists ::timers($stop_key)] } { set sp $::timers($stop_key) }
 
-    if { ![string is double -strict $st] || $st <= 0 } { return 0 }
-    if { ![string is double -strict $sp] } { set sp 0 }
+    if { ![_is_num $st] || $st <= 0 } { return 0 }
+    if { ![_is_num $sp] } { set sp 0 }
 
     if { $sp <= 0 || $sp < $st } {
         return [expr {([clock milliseconds] - $st) / 1000}]
     }
 
     set opened 0
-    catch { set opened $::lumen::flow_opened($page) }
+    if { [info exists ::lumen::flow_opened($page)] } { set opened $::lumen::flow_opened($page) }
     if { $st < $opened } { return 0 }
     return [expr {($sp - $st) / 1000}]
 }
 
 proc ::lumen::data::_flow_text { page start_key stop_key } {
-    set t 0
-    catch { set t [_flow_secs $page $start_key $stop_key] }
-    return "[format %.0f [_sane_secs $t]]s"
+    return "[format %.0f [_sane_secs [_flow_secs $page $start_key $stop_key]]]s"
 }
 
 # Each page reads ITS OWN timer. They used to share espresso_secs, which is
@@ -2113,18 +2378,18 @@ proc ::lumen::data::flush_secs {} {
 # set point underneath, so the number reads as intentional.
 proc ::lumen::data::steam_target_note {} {
     set t [_s ::settings(steam_temperature)]
-    if { ![string is double -strict $t] || $t <= 0 } { return "" }
-    if { [catch { set out [return_temperature_measurement $t 1] }] } { return "" }
-    return "[translate {target}] $out"
+    if { ![_is_num $t] || $t <= 0 } { return "" }
+    if { ![llength [info commands return_temperature_measurement]] } { return "" }
+    return "[translate {target}] [return_temperature_measurement $t 1]"
 }
 
 # ---- machine stepper readouts (Lumen settings page) -----------------------
 
 proc ::lumen::data::brew_temp_value {} {
     set t [_s ::settings(espresso_temperature)]
-    if { ![string is double -strict $t] } { return "--" }
-    if { [catch { set out [return_temperature_measurement $t 0] }] } { return "--" }
-    return $out
+    if { ![_is_num $t] } { return "--" }
+    if { ![llength [info commands return_temperature_measurement]] } { return "--" }
+    return [return_temperature_measurement $t 0]
 }
 
 proc ::lumen::data::steam_time_value {} {
@@ -2244,9 +2509,9 @@ proc ::lumen::data::water_volume_value {} {
 
 proc ::lumen::data::water_temp_note {} {
     set t [_s ::settings(water_temperature)]
-    if { ![string is double -strict $t] } { return "" }
-    if { [catch { set out [return_temperature_measurement $t 1] }] } { return "" }
-    return $out
+    if { ![_is_num $t] } { return "" }
+    if { ![llength [info commands return_temperature_measurement]] } { return "" }
+    return [return_temperature_measurement $t 1]
 }
 
 # The theme that is on screen right now. 0.47.0: a tap applies live, so
@@ -2328,16 +2593,19 @@ proc ::lumen::data::bag_position {} {
 # (bluetooth.tcl:2640-2645), so it stays fresh for as long as there is a
 # reading to show -- including while the machine is idle. 10s is the core's
 # own staleness threshold (bluetooth.tcl:1693).
+# 0.64.8: last_ping does not exist until the machine first answers (only
+# bluetooth.tcl sets it), so with the DE1 off it is missing on every tick:
+# read with _s, not caught.
 proc ::lumen::data::_water_ml_num {} {
-    set ping 0
-    catch { set ping $::de1(last_ping) }
-    if { ![string is double -strict $ping] || $ping <= 0 } { return "" }
+    set ping [_s ::de1(last_ping) 0]
+    if { ![_is_num $ping] || $ping <= 0 } { return "" }
     if { [expr {[clock seconds] - $ping}] > 10 } { return "" }
 
     set mm [_s ::de1(water_level)]
-    if { ![string is double -strict $mm] || $mm <= 0 } { return "" }
-    if { [catch { set ml [water_tank_level_to_milliliters $mm] }] } { return "" }
-    if { ![string is double -strict $ml] } { return "" }
+    if { ![_is_num $mm] || $mm <= 0 } { return "" }
+    if { ![llength [info commands water_tank_level_to_milliliters]] } { return "" }
+    set ml [water_tank_level_to_milliliters $mm]
+    if { ![_is_num $ml] } { return "" }
     return [expr {round($ml)}]
 }
 
@@ -2351,11 +2619,9 @@ proc ::lumen::data::_water_ml_num {} {
 # hand-edited settings file can never push it outside 100..800.
 proc ::lumen::water_low_ml {} {
     set v 300
-    catch {
-        if { [info exists ::settings(lumen_water_low_ml)] \
-          && $::settings(lumen_water_low_ml) ne "" } {
-            set v $::settings(lumen_water_low_ml)
-        }
+    if { [info exists ::settings(lumen_water_low_ml)] \
+      && $::settings(lumen_water_low_ml) ne "" } {
+        set v $::settings(lumen_water_low_ml)
     }
     if { ![string is integer -strict $v] } { set v 300 }
     if { $v < 100 } { set v 100 }
@@ -2391,7 +2657,7 @@ proc ::lumen::data::water_ml_low {} {
 # value reads as "no favorites", never as an error.
 proc ::lumen::fav_slots {} {
     set d [::lumen::data::_s ::settings(lumen_fav_profiles)]
-    if { $d eq "" || [catch { dict size $d }] } { return {} }
+    if { $d eq "" || ![::lumen::data::_is_dict $d] } { return {} }
     set out [dict create]
     foreach n {1 2 3} {
         if { ![dict exists $d $n] } { continue }
@@ -2615,8 +2881,9 @@ proc ::lumen::auto_time_text { which } {
 
 # ---- 0.59.0 sunrise / sunset --------------------------------------------
 #
-# Position, found ONCE at startup (resolve, called by the boot block before
-# the first palette), in this order:
+# Position, found ONCE per session (resolve, through ensure: at startup only
+# when Auto is in force, else the first time the Auto schedule is read --
+# 0.64.2), in this order:
 #   1. the tablet's time zone (env TZ, else Android's persist.sys.timezone
 #      through getprop) -> that zone's reference point in sun_zones.txt
 #      (IANA zone.tab); an old alias ("Asia/Calcutta") goes through Tcl's
@@ -2635,6 +2902,7 @@ namespace eval ::lumen::sun {
     variable day ""        ;# the local date the cached times belong to
     variable times ""      ;# {rise set} minutes past local midnight | day | night
     variable polls 0
+    variable asked 0       ;# 0.64.2: resolve has run this session (ensure)
 }
 
 # Time zone names to try, first to last. Only a well-formed IANA name
@@ -2684,7 +2952,7 @@ proc ::lumen::sun::iso6709 { s } {
 
 # {lat lon} of a zone (or of the zone its alias links to), or "".
 proc ::lumen::sun::zone_pos { zone } {
-    set f "[homedir]/skins/Lumen/sun_zones.txt"
+    set f [file join $::lumen::skin_dir sun_zones.txt]
     if { ![file isfile $f] } {
         msg -NOTICE "Lumen: sun times: $f is missing"
         return ""
@@ -2770,8 +3038,50 @@ proc ::lumen::sun::resolve {} {
     location_start
 }
 
+# 0.64.2 (de1app PR #369 review, point 4): the position is only looked up
+# for the Auto theme -- once per session, the first time its schedule is
+# needed (0.64.6: auto_wanted while Auto is the active theme -- an Auto boot,
+# an Auto set's flip -- plus the picker's Auto pill and its Done on an Auto
+# base). A Dark / Light / fixed custom user never runs getprop or touches the
+# location service, picker visits included, even with a saved Auto set (the
+# schedule line then shows the fixed times until Auto is tapped).
+proc ::lumen::sun::ensure {} {
+    variable asked
+    if { $asked } { return }
+    set asked 1
+    if { [catch { resolve } err] } {
+        msg -ERROR "Lumen: sun times: $err"
+    }
+}
+
+# 0.64.6: is Auto the theme on screen? Read straight from the theme mode and
+# the saved base -- not through custom::prefs, which calls auto_wanted for
+# an Auto base, which asks this (a loop).
+proc ::lumen::sun::_auto_active {} {
+    if { $::lumen::theme_mode ne "custom" } { return 0 }
+    if { ![info exists ::settings(lumen_custom_base)] } { return 0 }
+    return [expr {$::settings(lumen_custom_base) eq "auto"}]
+}
+
+# Boot: resolve now only when the theme in force is Auto (its first palette
+# needs today's half); everyone else waits for ensure, or never.
+proc ::lumen::sun::boot {} {
+    if { [::lumen::auto_enabled] } {
+        ensure
+    } else {
+        msg -INFO "Lumen: sun times not looked up (the Auto theme is not in use)"
+    }
+}
+
 proc ::lumen::sun::location_start {} {
     variable polls
+    # 0.64.2: a real AndroWish only. Elsewhere the core installs a `borg`
+    # stub that logs ERROR for every call (utils.tcl), so `info commands
+    # borg` alone is not enough. ::android is set by the core (updater.tcl).
+    if { ![info exists ::android] || $::android != 1 } {
+        msg -NOTICE "Lumen: sun times: not an Android tablet, no location lookup; the fixed Auto times stay in force"
+        return
+    }
     if { ![llength [info commands borg]] } {
         msg -NOTICE "Lumen: sun times: no location service; the fixed Auto times stay in force"
         return
@@ -2856,6 +3166,13 @@ proc ::lumen::auto_bounds {} {
 # all day. scan, not expr, on the clock fields: "08" is not octal.
 # 0.59.0: the two times come from auto_bounds (sunrise / sunset).
 proc ::lumen::auto_wanted { {now ""} } {
+    # 0.64.4 / 0.64.6: the sunrise / sunset lookup is asked for here only
+    # while Auto is the ACTIVE theme. A Dark / Light user whose saved custom
+    # set has an Auto base also reaches this (custom::prefs computes the
+    # set's half for the THEME row and the picker), and must not run getprop
+    # or the location service; the picker asks explicitly when Auto is
+    # tapped or applied (act::theme_pick, act::theme_apply).
+    if { [::lumen::sun::_auto_active] } { ::lumen::sun::ensure }
     if { $now eq "" } {
         set s [clock seconds]
         set now [expr {[scan [clock format $s -format %H] %d] * 60 + [scan [clock format $s -format %M] %d]}]
@@ -3104,13 +3421,15 @@ proc ::lumen::data::clock_date_label {} {
 # anything malformed): the dot only exists to say "attention", so every
 # failure mode maps to no dot.
 proc ::lumen::data::maint_state {} {
+    if { ![::lumen::plugin_on MaintenanceTracker] } { return "" }
     if { [info procs ::plugins::MaintenanceTracker::status_summary] eq "" } { return "" }
     if { [catch { set s [::plugins::MaintenanceTracker::status_summary] } err] } {
-        msg -ERROR "Lumen: could not read the maintenance status: $err"
+        _tick_err "could not read the maintenance status" $err
         return ""
     }
-    if { $s eq "" || [catch { dict size $s }] } { return "" }
-    if { ![dict exists $s ok] || ![dict get $s ok] } { return "" }
+    _tick_err "could not read the maintenance status" ""
+    if { $s eq "" || ![_is_dict $s] } { return "" }
+    if { ![dict exists $s ok] || ![string is true -strict [dict get $s ok]] } { return "" }
     if { ![dict exists $s state] } { return "" }
     set st [dict get $s state]
     if { $st in {amber red} } { return $st }
@@ -3126,41 +3445,186 @@ proc ::lumen::data::maint_state {} {
 # MT's pending run is read from its settings(run_restore) dict (keys
 # prev_title clean_fn ts, MT CHANGELOG 0.27.0) behind info-exists gates,
 # and the only call is MT's public cancel_profile_run.
+# 0.64.1: with MT 0.33.0+ the run comes from MT's public run_status
+# instead (state armed / running / stale, judged by MT from the live
+# loaded profile). Since MT 0.32.0 a run left by an app restart, or one
+# whose automatic switch-back was skipped, never switches back by itself,
+# so the ts + timeout read above named a time already gone ("comes back
+# at 12:29 AM", seen on the tablet 2026-10-21); a stale run now says it
+# did not come back. MT < 0.33.0 keeps the settings(run_restore) path.
+# 0.64.5: a tap MT refuses is no longer silent -- MT 0.33.2's outcome
+# (refused / gave_up / skipped, with its reason) takes the right line until
+# MT's outcome or the run's state changes (mt_tap_note).
 namespace eval ::lumen {
     variable cbanner_on 0
     variable cbanner_fill ""
+    # run_status's last error, logged once (the banner reads it on the
+    # 200 ms tick).
+    variable mt_status_err ""
+    # 0.64.5: the banner tap's answer from MT (RAM only). cbanner_tap_at =
+    # the second the tap asked MT to switch back ("" = no answer awaited);
+    # cbanner_fb = the refusal it got, {outcome at state reason fn}, kept
+    # while MT's outcome, the run's state and the loaded profile (fn, 0.64.7)
+    # stay as they were. MT retries a busy machine every 5 s for 10 min, so
+    # an answer can take that long. 0.64.7: both are dropped whenever the
+    # banner is off (_cbanner_forget).
+    variable cbanner_tap_at ""
+    variable cbanner_fb ""
+    variable cbanner_wait_s 660
 }
 proc ::lumen::data::_sep {} { return "  [::lumen::glyph dot]  " }
 
 proc ::lumen::data::clean_loaded {} {
-    set bev ""
-    catch { set bev [string tolower [string trim $::settings(beverage_type)]] }
+    set bev [string tolower [string trim [_s ::settings(beverage_type)]]]
     return [expr {$bev eq "cleaning"}]
 }
 
 # MT's pending switch-back for the LOADED profile as a dict
-# {prev_title back_at started}, or "" (none, MT absent, or malformed).
+# {state prev_title back_at}, or "" (none, MT absent, or malformed).
+# state: armed (back_at = when MT's timeout switches back, in the CLOCK
+# row's format; "" when MT gives none), running (comes back when the run
+# ends) or stale (MT 0.33.0+ only: it will not come back by itself).
 proc ::lumen::data::mt_run {} {
+    # 0.64.4: MT installed but not enabled is peeked -- run_status exists
+    # and fails on settings it never set up (a bare catch inside MT, 2x per
+    # 200 ms tick, leaving errorInfo dirty) -- and a leftover run_restore
+    # would make the banner's tap load a profile. Not enabled = no run.
+    if { ![::lumen::plugin_on MaintenanceTracker] } { return "" }
+    if { [info procs ::plugins::MaintenanceTracker::run_status] ne "" } { return [_mt_run_status] }
     if { ![info exists ::plugins::MaintenanceTracker::settings(run_restore)] } { return "" }
     set rr $::plugins::MaintenanceTracker::settings(run_restore)
-    if { ![string is list $rr] || [llength $rr] % 2 != 0 } { return "" }
+    if { ![_is_dict $rr] } { return "" }
     foreach k {prev_title clean_fn ts} { if { ![dict exists $rr $k] } { return "" } }
     set cur ""
-    catch { set cur [string trim $::settings(profile_filename)] }
+    if { [info exists ::settings(profile_filename)] } { set cur [string trim $::settings(profile_filename)] }
     if { ![string equal -nocase $cur [dict get $rr clean_fn]] } { return "" }
     set ts [dict get $rr ts]
     if { ![string is wide -strict $ts] } { return "" }
+    # 0.64.2: MT's variables are tested, not caught (an older MT without
+    # them is expected, and a swallowed error leaves errorInfo dirty).
     set tmo 600
-    catch {
+    if { [info exists ::plugins::MaintenanceTracker::run_timeout_s] } {
         set t $::plugins::MaintenanceTracker::run_timeout_s
         if { [string is wide -strict $t] && $t > 0 } { set tmo $t }
     }
-    set started 0
-    catch { if { $::plugins::MaintenanceTracker::run_started } { set started 1 } }
+    set state armed
+    if { [info exists ::plugins::MaintenanceTracker::run_started] \
+      && [string is true -strict $::plugins::MaintenanceTracker::run_started] } { set state running }
     # 0.62.0 (F21): in the CLOCK row's 12/24 h ("08:17 PM"); it was always
-    # 24 h, whatever the taskbar showed.
-    return [dict create prev_title [dict get $rr prev_title] \
-        back_at [::lumen::_fmt_time [expr {$ts + $tmo}]] started $started]
+    # 24 h, whatever the taskbar showed. 0.64.4: a time already gone is
+    # never shown (the banner's no-time line instead).
+    return [dict create state $state prev_title [dict get $rr prev_title] \
+        back_at [_future_time [expr {$ts + $tmo}]]]
+}
+
+# 0.64.4: an epoch time still ahead, in the CLOCK row's format; "" when it
+# has passed or is not a time. MT 0.33.0 / 0.33.1 can report an armed run's
+# back_at in the past (its switch-back was missed); the banner then says
+# "comes back after the run" rather than naming a time that has gone.
+proc ::lumen::data::_future_time { t } {
+    if { ![string is wide -strict $t] || $t <= [clock seconds] } { return "" }
+    return [::lumen::_fmt_time $t]
+}
+
+# 0.64.1: mt_run from MT 0.33.0's public run_status (read-only). MT gives
+# state none | armed | running | stale, prev_title (prev_fn when it had
+# none) and back_at (epoch seconds, armed only). A throw is logged once
+# and reads as no run; anything malformed reads as no run.
+# 0.64.5: the read itself is _mt_status (mt_tap_note reads it too).
+proc ::lumen::data::_mt_run_status {} {
+    set d [_mt_status]
+    if { $d eq "" } { return "" }
+    set state [dict get $d state]
+    if { $state ni {armed running stale} } { return "" }
+    set prev ""
+    foreach k {prev_title prev_fn} {
+        if { $prev eq "" && [dict exists $d $k] } { set prev [string trim [dict get $d $k]] }
+    }
+    if { $prev eq "" } { return "" }
+    set back ""
+    if { $state eq "armed" && [dict exists $d back_at] } {
+        set back [_future_time [dict get $d back_at]]
+    }
+    return [dict create state $state prev_title $prev back_at $back]
+}
+
+# MT's run_status as a dict with a state key, or "" (MT not enabled, a
+# throw -- logged once until the error changes -- or a malformed answer).
+# Callers check that the proc exists first.
+proc ::lumen::data::_mt_status {} {
+    variable ::lumen::mt_status_err
+    if { ![::lumen::plugin_on MaintenanceTracker] } { return "" }
+    if { [catch { set d [::plugins::MaintenanceTracker::run_status] } err] } {
+        if { $err ne $mt_status_err } {
+            set mt_status_err $err
+            msg -ERROR "Lumen: could not read Maintenance Tracker's run status: $err"
+        }
+        return ""
+    }
+    set mt_status_err ""
+    if { ![_is_dict $d] || ![dict exists $d state] } { return "" }
+    return $d
+}
+
+# 0.64.5: MT 0.33.2's answer to the banner's tap, so a refused Switch back
+# now is no longer silent. run_status's outcome / reason / at name MT's
+# last switch-back; it counts here only when it came after Lumen's own tap
+# (at from the tap's second to cbanner_wait_s later) and was a refusal:
+# refused (unsaved profile edits, a profile that would not load), gave_up
+# (the machine stayed busy for 10 min) or skipped. switched and dropped
+# need no words: the profile changes and the banner goes. The refusal is
+# kept with the run's state at that moment, and is let go -- the normal
+# line again, until the next tap -- once MT's outcome or that state
+# changes (0.64.7: or another profile is loaded). Returns {outcome at state
+# reason fn} or "": nothing to say, MT off, no run_status, or an MT without
+# outcome (0.33.0 / 0.33.1).
+proc ::lumen::data::mt_tap_note {} {
+    variable ::lumen::cbanner_tap_at
+    variable ::lumen::cbanner_fb
+    variable ::lumen::cbanner_wait_s
+    if { $cbanner_tap_at eq "" } { return "" }
+    if { ![::lumen::plugin_on MaintenanceTracker] } { return "" }
+    if { [info procs ::plugins::MaintenanceTracker::run_status] eq "" } { return "" }
+    set d [_mt_status]
+    if { $d eq "" } { return "" }
+    foreach k {outcome reason at} { if { ![dict exists $d $k] } { return "" } }
+    set out [dict get $d outcome]
+    set at [dict get $d at]
+    set st [dict get $d state]
+    set fn [string trim [_s ::settings(profile_filename)]]
+    if { $cbanner_fb ne "" } {
+        # 0.64.7: and only on the cleaning profile it was given for.
+        if { $out eq [dict get $cbanner_fb outcome] && $at eq [dict get $cbanner_fb at] \
+          && $st eq [dict get $cbanner_fb state] && $fn eq [dict get $cbanner_fb fn] } { return $cbanner_fb }
+        set cbanner_tap_at ""
+        set cbanner_fb ""
+        return ""
+    }
+    if { ![string is wide -strict $at] || $at < $cbanner_tap_at } {
+        # No answer yet (a busy machine), or an older one: wait, not forever.
+        if { [clock seconds] - $cbanner_tap_at > $cbanner_wait_s } { set cbanner_tap_at "" }
+        return ""
+    }
+    if { $out ni {refused skipped gave_up} || $at - $cbanner_tap_at > $cbanner_wait_s } {
+        set cbanner_tap_at ""
+        return ""
+    }
+    set cbanner_fb [dict create outcome $out at $at state $st reason [dict get $d reason] fn $fn]
+    return $cbanner_fb
+}
+
+# MT's reason, briefly: its first sentence without the full stop or an
+# aside in brackets ("Profile file missing. Unlink and link it again." ->
+# "Profile file missing", "Could not load the profile (see the log)." ->
+# "Could not load the profile"; _short_reason's rule for the latter).
+proc ::lumen::data::_tap_reason { s } {
+    set s [string trim $s]
+    set i [string first ". " $s]
+    if { $i > 0 } { set s [string range $s 0 [expr {$i - 1}]] }
+    set s [string trimright $s "."]
+    set i [string first " (" $s]
+    if { $i > 12 } { set s [string trim [string range $s 0 [expr {$i - 1}]]] }
+    return $s
 }
 
 # The banner's two lines of text; the left one also paints / blanks the
@@ -3170,9 +3634,51 @@ proc ::lumen::data::mt_run {} {
 proc ::lumen::data::clean_banner_left {} {
     set on [clean_loaded]
     ::lumen::_cbanner_sync $on
-    if { !$on } { return "" }
+    if { !$on } {
+        _cbanner_forget
+        return ""
+    }
     return [lindex [_cbanner_texts] 0]
 }
+
+# 0.64.7: the tap's answer belongs to the cleaning run it was given in. Once
+# the banner is off (no cleaning profile loaded: switched back, or another
+# profile picked) a pending tap and a remembered refusal are dropped, so a
+# cleaning profile loaded later starts from the plain line, and a later
+# run's refusal (MT's own Switch back now, say) is never shown as the
+# answer to an old tap. Cheap on the tick: two variable reads while off.
+proc ::lumen::data::_cbanner_forget {} {
+    variable ::lumen::cbanner_tap_at
+    variable ::lumen::cbanner_fb
+    if { $cbanner_tap_at ne "" || $cbanner_fb ne "" } {
+        set cbanner_tap_at ""
+        set cbanner_fb ""
+    }
+}
+
+# 0.64.9: and after every profile actually loaded, wherever it happens. The
+# home tick above sees the banner off only while the home page shows, so
+# cleaning A -> another profile -> cleaning A, all away from home, kept A's
+# old refusal. The core's select_profile (vars.tcl:2932) raises no event;
+# a leave trace on it (the pattern of the SDB save hook) drops the tap's
+# answer after each successful load. MT's own switch-back counts: MT
+# records a refusal only when its select_profile call raised, returned -1
+# or never ran, so a failed load keeps the answer. The callback cannot
+# raise (a trace error would surface in the caller's profile load).
+proc ::lumen::_profile_loaded { cmd code result op } {
+    if { $code != 0 || $result eq "-1" } { return }
+    ::lumen::data::_cbanner_forget
+}
+proc ::lumen::hook_profile_load {} {
+    if { ![llength [info commands ::select_profile]] } {
+        msg -INFO "Lumen: the app's select_profile not found; the cleaning banner forgets a tap's answer on the home page only"
+        return
+    }
+    if { [lsearch -exact [trace info execution ::select_profile] {leave ::lumen::_profile_loaded}] >= 0 } { return }
+    trace add execution ::select_profile leave ::lumen::_profile_loaded
+    msg -INFO "Lumen: the cleaning banner follows profile loads"
+}
+::lumen::hook_profile_load
 
 proc ::lumen::data::clean_banner_right {} {
     if { ![clean_loaded] } { return "" }
@@ -3190,19 +3696,47 @@ proc ::lumen::data::clean_banner_right {} {
 # Measured in the banner's own fonts (_text_w / _fit_text); off-tablet the
 # old 40 / 28 character caps stand in. Normal case now: ~60 px apart (the
 # pass 13 test, 3% wide glyphs); a long title is cut, never overlapped.
+# 0.64.1: the right line by mt_run's state -- armed "comes back at <time>"
+# (or "after the run" when MT gives no time), running "comes back after
+# the run", stale "did not come back"; armed and stale end in the tap
+# hint. None is wider than the armed line without a time.
+# 0.64.5: after a tap MT refused (mt_tap_note), "Not switched back: <MT's
+# reason, cut to 240 px> . Tap to try again" -- or ". Pick your profile"
+# when MT let the run go (a profile that would not load), since the tap
+# does nothing then. Neither is wider than the armed line without a time,
+# and MT's known reasons leave the normal title uncut (pass 23).
 proc ::lumen::data::_cbanner_texts {} {
     variable ::lumen::L
     set t [_s ::settings(profile_title)]
     if { $t eq "" } { set t [_s ::settings(profile_filename)] }
     set run [mt_run]
-    if { $run eq "" } {
+    set fb [mt_tap_note]
+    if { $fb ne "" } {
+        set why [_tap_reason [dict get $fb reason]]
+        if { $why eq "" } {
+            set right [translate {Not switched back}]
+        } else {
+            set right "[translate {Not switched back:}] [::lumen::_fit_text $why $L(font_caption) 240 28]"
+        }
+        if { $run ne "" } {
+            append right "[_sep][translate {Tap to try again}]"
+        } else {
+            append right "[_sep][translate {Pick your profile}]"
+        }
+    } elseif { $run eq "" } {
         set right [translate "Pick your espresso profile before brewing"]
     } else {
         set prev [::lumen::_fit_text [dict get $run prev_title] $L(font_caption) 240 28]
-        if { [dict get $run started] } {
+        set state [dict get $run state]
+        set back [dict get $run back_at]
+        if { $state eq "running" } {
             set right "$prev [translate {comes back after the run}]"
+        } elseif { $state eq "stale" } {
+            set right "$prev [translate {did not come back}][_sep][translate {Tap to switch back now}]"
+        } elseif { $back eq "" } {
+            set right "$prev [translate {comes back after the run}][_sep][translate {Tap to switch back now}]"
         } else {
-            set right "$prev [translate {comes back at}] [dict get $run back_at][_sep][translate {Tap to switch back now}]"
+            set right "$prev [translate {comes back at}] $back[_sep][translate {Tap to switch back now}]"
         }
     }
     set lead "[translate {CLEANING PROFILE LOADED}][_sep]"
@@ -3253,7 +3787,8 @@ proc ::lumen::data::live_weight {} {
 }
 
 proc ::lumen::data::scale_connected {} {
-    if { [catch { set c [::device::scale::is_connected] }] } { return 0 }
+    if { ![llength [info commands ::device::scale::is_connected]] } { return 0 }
+    set c [::device::scale::is_connected]
     if { [string is true -strict $c] || $c == 1 } { return 1 }
     return 0
 }
@@ -3274,8 +3809,7 @@ proc ::lumen::data::scale_bt {} {
 # the core's 10-second-per-attempt retry loop.
 proc ::lumen::data::scale_connecting {} {
     if { ![info exists ::currently_connecting_scale_handle] } { return 0 }
-    if { [catch { set c [expr {$::currently_connecting_scale_handle != 0}] }] } { return 0 }
-    return $c
+    return [expr {$::currently_connecting_scale_handle != 0}]
 }
 
 # 0.43.1: "Connecting" with no exit. With the scale switched off the core's
@@ -3313,7 +3847,7 @@ proc ::lumen::data::scale_weight_line {} {
     if { $w eq "" } { return "--" }
     # An idle scale drifts a hair below zero and %.1f then prints "-0.0",
     # which looks broken. Anything inside a tenth is zero.
-    if { ![catch { set n [expr {double($w)}] }] && abs($n) < 0.05 } { set w 0 }
+    if { [_is_num $w] && abs($w) < 0.05 } { set w 0 }
     return "[_num $w 1] g"
 }
 
@@ -3370,11 +3904,20 @@ proc ::lumen::stages_shown {} {
 
 proc ::lumen::refresh_bag_list { args } {
     variable bag_list
+    # 0.64.2: SDB missing or not enabled is decided BEFORE the catch: a
+    # `return` inside catch is code 2, which logged an empty "could not read
+    # the bag list: " ERROR at every home show; and a peeked-but-disabled SDB
+    # failed on its unset db_path.
+    if { ![::lumen::plugin_on SDB] || [info procs ::plugins::SDB::available_categories] eq "" } {
+        set bag_list {}
+        return
+    }
+    # 0.64.4: SDB enabled after startup (Extensions) -- follow its shot save
+    # from now on too, not only from the next restart. Once per session.
+    if { !([info exists ::lumen::sdb_hooked] && $::lumen::sdb_hooked) && [catch { ::lumen::hook_sdb_save } err] } {
+        msg -ERROR "Lumen: could not follow SDB's shot save: $err"
+    }
     if { [catch {
-        if { [info procs ::plugins::SDB::available_categories] eq "" } {
-            set bag_list {}
-            return
-        }
         set bags [::plugins::SDB::available_categories bean_desc 1 {} 0]
         # Drop blanks: a shot saved with no bean fields yields an empty
         # bean_desc, and a dot for it would be a dot you cannot reach.
@@ -3411,10 +3954,8 @@ proc ::lumen::bag_index {} {
 # an unknown or missing value falls back rather than throwing.
 proc ::lumen::steam_mode {} {
     set v "time"
-    catch {
-        if { [info exists ::settings(lumen_steam_mode)] } {
-            set v $::settings(lumen_steam_mode)
-        }
+    if { [info exists ::settings(lumen_steam_mode)] } {
+        set v $::settings(lumen_steam_mode)
     }
     if { $v ne "flow" } { set v "time" }
     return $v
@@ -3423,10 +3964,8 @@ proc ::lumen::steam_mode {} {
 # Same for HOT WATER: "temp" or "vol".
 proc ::lumen::water_mode {} {
     set v "temp"
-    catch {
-        if { [info exists ::settings(lumen_water_mode)] } {
-            set v $::settings(lumen_water_mode)
-        }
+    if { [info exists ::settings(lumen_water_mode)] } {
+        set v $::settings(lumen_water_mode)
     }
     if { $v ne "vol" } { set v "temp" }
     return $v
@@ -3434,11 +3973,9 @@ proc ::lumen::water_mode {} {
 
 proc ::lumen::bag_count {} {
     set v 5
-    catch {
-        if { [info exists ::settings(lumen_bag_count)] \
-          && $::settings(lumen_bag_count) ne "" } {
-            set v $::settings(lumen_bag_count)
-        }
+    if { [info exists ::settings(lumen_bag_count)] \
+      && $::settings(lumen_bag_count) ne "" } {
+        set v $::settings(lumen_bag_count)
     }
     if { ![string is integer -strict $v] } { set v 5 }
     if { $v < 3 }  { set v 3 }
@@ -3512,10 +4049,10 @@ proc ::lumen::last_shot_candidates { {bag ""} } {
     set out {}
     set cap 12
     if { $bag eq "" } { set bag [current_bag] }
-    set dir "[homedir]/history"
+    set dir [file join [::lumen::data_root] history]
     if { ![file isdirectory $dir] } { return {} }
 
-    if { [info procs ::plugins::SDB::shots] ne "" \
+    if { [::lumen::plugin_on SDB] && [info procs ::plugins::SDB::shots] ne "" \
       && [info procs ::plugins::SDB::string2sql] ne "" } {
         set bev "COALESCE(beverage_type,'') NOT IN ('cleaning','calibrate')"
         set filters {}
@@ -3594,7 +4131,7 @@ proc ::lumen::load_last_shot_curves { {force 0} {path ""} {bag ""} } {
         # guard also makes the plain call a no-op forever after -- once a
         # shot is loaded the vectors always hold samples -- which is fine at
         # startup and exactly why the reload path below cannot use it.
-        if { ![catch { set n [espresso_elapsed length] }] && $n > 1 } { return }
+        if { [llength [info commands espresso_elapsed]] && [espresso_elapsed length] > 1 } { return }
     } else {
         # Reload path (0.28.0): the vectors legitimately hold the previous
         # shot, so length proves nothing. The real "shot in progress" signal
@@ -3604,7 +4141,7 @@ proc ::lumen::load_last_shot_curves { {force 0} {path ""} {bag ""} } {
         # (see the CRITICAL block below). So 0 here means live unsaved
         # samples, and reloading would clobber a shot mid-pull or arm the
         # 0.27.1 overwrite; refuse loudly rather than silently.
-        if { ![catch { set hs $::settings(history_saved) }] && !$hs } {
+        if { [info exists ::settings(history_saved)] && !$::settings(history_saved) } {
             msg -INFO "Lumen: history reload skipped, a shot is in progress"
             return
         }
@@ -3819,6 +4356,9 @@ proc ::lumen::_load_shot_file { path strict } {
     # written to history". Having just read them OUT of history, that is
     # exactly true. reset_gui_starting_espresso sets it back to 0 when a real
     # shot starts (machine.tcl:846), so a genuine shot still saves normally.
+    # (Line numbers above are the tablet's stable core. In de1app main the
+    # guard is vars.tcl:3670, writing [data_directory]/history, and the reset
+    # is machine.tcl:917 -- the same logic, checked 2026-10-21.)
     if { [catch { set ::settings(history_saved) 1 } err] } {
         msg -ERROR "Lumen: could not mark the loaded shot as already saved: $err"
     }
@@ -3876,9 +4416,17 @@ proc ::lumen::refresh_after_history_change {} {
 #   * the current page is the home page ("off"): the material is baked from
 #     home art, and that is where the popup fires; on any other page a
 #     consumer keeps its opaque look.
-#   * both baked files exist in the folder matching this screen's exact
-#     physical WxH (consumers draw in physical pixels and cannot rescale;
-#     a 1280x800 tablet simply gets no material).
+#   * all three files exist at this screen's exact physical WxH (consumers
+#     draw in physical pixels and cannot rescale).
+#     0.64.0 (owner choice): dark / light come through dui's own resolver
+#     WITH rescale -- the screen's folder, else made from the 2560x1600 art
+#     and saved there -- so a skins/Lumen/<WxH>/ folder the core updater
+#     wiped heals on the first popup (a second or so, once), and a 1280x800
+#     tablet now gets dark / light glass too (both proven offline against
+#     the core's find logic; not yet seen on a tablet). The rescaled copies
+#     are dui's writes into skins/Lumen/<WxH>, not Lumen's (see the header).
+#     Custom files come from the data-root cache by full path
+#     (custom::art_dir); they are never rescaled.
 # Dict: ok 1  page off  theme dark|light  radius 26  glass <path> dim <path>
 #
 # A consumer guards with [info procs ::lumen::glass_material] -- on any
@@ -3889,8 +4437,8 @@ proc ::lumen::glass_material {} {
     variable theme_mode
 
     set pg ""
-    catch { set pg $::de1(current_context) }
-    if { $pg eq "" } { catch { set pg [dui page current] } }
+    if { [info exists ::de1(current_context)] } { set pg $::de1(current_context) }
+    if { $pg eq "" && [llength [info commands dui]] } { set pg [dui page current] }
     if { $pg ne "off" } { return {} }
 
     # 0.62.0 (F8): the folder is named for the app's screen (dui's
@@ -3901,7 +4449,7 @@ proc ::lumen::glass_material {} {
     if { $sw <= 0 || $sh <= 0 } { return {} }
 
     # 0.49.0: the custom theme serves its own material, painted on the
-    # tablet by ensure_bake beside the page backgrounds (before this it
+    # tablet by ensure_bake with the page backgrounds (before this it
     # got the DARK files: the popup's ring and see-through card showed
     # the blue baked home art over a warm custom page -- owner report).
     # The consumer's `theme` is the text-colour set it should use, so a
@@ -3911,16 +4459,39 @@ proc ::lumen::glass_material {} {
         custom  { set theme [dict get [::lumen::custom::prefs] eff] ; set suffix [::lumen::custom::suffix $theme] }
         default { set suffix ""        ; set theme dark }
     }
-    set dir "[homedir]/skins/Lumen/${sw}x${sh}"
-    set glass "$dir/lumen_home_glass$suffix.png"
-    set dim   "$dir/lumen_home_dim$suffix.png"
-    # 0.39.1: the PLAIN page background joins the contract. The consumer
-    # rings its card with a crop of it so the overlay's boundary shows
-    # pixel-identical art to the page it covers -- no seam, no guessed
+    # 0.39.1: the PLAIN page background (lumen_home) joins the contract. The
+    # consumer rings its card with a crop of it so the overlay's boundary
+    # shows pixel-identical art to the page it covers -- no seam, no guessed
     # blend color (owner report on 3.14.3: every edge read as a hard
     # cliff). It is the same file the page itself is built on.
-    set bg "$dir/lumen_home$suffix.png"
-    if { ![file exists $glass] || ![file exists $dim] || ![file exists $bg] } { return {} }
+    if { $theme_mode eq "custom" } {
+        if { [catch { set cdir [::lumen::custom::art_dir $sw $sh] } err] } {
+            msg -ERROR "Lumen: custom glass material: $err"
+            return {}
+        }
+    }
+    set got {}
+    foreach {key name} [list glass lumen_home_glass dim lumen_home_dim bg lumen_home] {
+        if { $theme_mode eq "custom" } {
+            set p [file join $cdir "$name$suffix.png"]
+            if { ![file isfile $p] } { return {} }
+        } else {
+            if { ![llength [info commands ::dui::image::find]] } { return {} }
+            # dui's rescale runs outside any catch of its own; the contract
+            # here is "never throws", so a failed rescale is logged and the
+            # popup stays opaque.
+            if { [catch { set p [::dui::image::find "$name$suffix.png" 1] } err] } {
+                msg -ERROR "Lumen: glass material $name$suffix.png: $err"
+                return {}
+            }
+            if { $p eq "" || ![file isfile $p] } { return {} }
+            # dui's resolver searches every image dir; the material must be
+            # this screen's own size, never another folder's file.
+            if { [file tail [file dirname $p]] ne "${sw}x${sh}" } { return {} }
+        }
+        dict set got $key $p
+    }
+    set glass [dict get $got glass] ; set dim [dict get $got dim] ; set bg [dict get $got bg]
 
     return [dict create ok 1 page off theme $theme radius 26 \
         glass $glass dim $dim bg $bg]
@@ -4112,42 +4683,172 @@ proc ::lumen::chart_setup { widget } {
 #############################################################################
 
 namespace eval ::lumen::act {
-    # Per-stepper tap-rate state: key -> {last_ms streak dir}.
-    variable accel
-    array set accel {}
+    # 0.65.0 hold-to-repeat state of the three home steppers: the stepper
+    # held (grind / dose / yield, "" when none), its direction, the pending
+    # repeat's after id and how many repeats it has run.
+    variable hold
+    array set hold {key "" dir 0 id "" n 0}
+    # 0.65.0 deferred save: which files a stepper change left unsaved (the
+    # core's settings, DYE's) and the pending flush's after id.
+    variable dirty
+    array set dirty {core 0 dye 0 id ""}
 }
 
-# Tap-rate acceleration for the grind / dose / yield steppers (owner
-# request): a slow tap moves 0.1; taps in RAPID succession escalate to 0.5
-# after three and 1.0 after six, so a big adjustment does not take forty
-# taps. A pause or a direction change drops straight back to 0.1. The app's
-# legacy buttons fire once per press (there is no hold event), so holding
-# registers as its taps do.
-#
-# The window is 350ms (0.28.1). It shipped at 700ms, and the owner's
-# careful step-step-step pace -- roughly 500-700ms per tap -- landed
-# inside it, so deliberate 0.1 nudges escalated to 0.5 mid-adjustment.
-# Escalation is meant for drumming on the button (3+ taps a second, i.e.
-# under ~350ms apart); a measured pace must stay at 0.1 no matter how many
-# taps it runs to.
-proc ::lumen::act::_accel_step { key dir } {
-    variable accel
-    set now [clock milliseconds]
-    set last 0 ; set streak 0 ; set lastdir 0
-    catch { lassign $accel($key) last streak lastdir }
-    if { $dir == $lastdir && ($now - $last) < 350 } {
-        incr streak
-    } else {
-        set streak 0
-    }
-    set accel($key) [list $now $streak $dir]
-    if { $streak >= 6 } { return 1.0 }
-    if { $streak >= 3 } { return 0.5 }
+# Home grind / dose / yield steppers (0.65.0, owner request: "doesn't feel
+# fluid"). Replaces 0.28.1's tap-rate escalation, where a third quick tap
+# jumped to 0.5 and a sixth to 1.0 -- the step changed under the finger.
+# Now it works like the platform steppers (iOS UIStepper, Android number
+# pickers):
+#  * A tap is exactly ONE step, applied on the press, and the value on
+#    screen changes in the same event (_repaint), not on the next 200 ms
+#    refresh tick (dui timer_interval).
+#  * Holding repeats: the first repeat 450 ms after the press, then every
+#    140 ms, quickening by 8 ms a repeat to a 60 ms floor (~16 steps a
+#    second). Lifting the finger stops it. It also stops at the clamp, on
+#    a page change and after hold_max repeats (about 5 s), so a missed lift
+#    can never run the value away.
+#  * The finger's lift is the core's own unpress event (dui platform
+#    button_unpress: <<FingerUp>> on Android, ButtonRelease-1 elsewhere --
+#    what dui's long-press uses, dui.tcl). It is bound once on the WHOLE
+#    canvas, added after the core's bindings (+), so a finger that slides
+#    off the pill before lifting still stops the repeat.
+#  * The values change in memory at once -- the next shot reads them from
+#    there -- but the files are written once, 700 ms after the last change
+#    (_save_soon). save_settings re-reads, compares and rewrites the whole
+#    settings file (utils.tcl:1475), which on every tap was the stutter.
+# Each stepper's step is the owner's choice of 0.1 / 0.5 / 1.0 (step_of, the
+# "Step" link over its + pill), kept in ::settings(lumen_<key>_step). 0.65.0
+# gave grind one; 0.66.0 gave dose and yield theirs (owner request).
+proc ::lumen::step_of { key } {
+    set v ""
+    if { [info exists ::settings(lumen_${key}_step)] } { set v $::settings(lumen_${key}_step) }
+    if { $v in {0.5 1.0} } { return $v }
     return 0.1
 }
 
+proc ::lumen::act::toggle_step { key } {
+    if { $key ni {grind dose yield} } { return }
+    switch -- [::lumen::step_of $key] {
+        0.1     { set new 0.5 }
+        0.5     { set new 1.0 }
+        default { set new 0.1 }
+    }
+    if { [catch {
+        set ::settings(lumen_${key}_step) $new
+        save_settings
+    } err] } {
+        msg -ERROR "Lumen: could not save the $key step: $err"
+    }
+    .can itemconfigure lumen_${key}_step_lbl -text [::lumen::data::step_label $key]
+}
+
+# One step from cur in direction dir, on the step's own grid: with a 0.5
+# step, 12.3 goes up to 12.5 and down to 12.0, then whole steps. A 0.1 step
+# moves exactly as before. The 1e-6 absorbs binary fractions (15.1 / 0.1 is
+# 150.99999999999997).
+proc ::lumen::act::_step_from { cur dir step } {
+    set q [expr {double($cur) / $step}]
+    if { $dir > 0 } {
+        set k [expr {floor($q + 1e-6) + 1}]
+    } else {
+        set k [expr {ceil($q - 1e-6) - 1}]
+    }
+    return [expr {$k * $step}]
+}
+
+proc ::lumen::act::hold_start { key dir } {
+    variable hold
+    hold_stop
+    if { ![_step_once $key $dir] } { return }
+    set hold(key) $key ; set hold(dir) $dir ; set hold(n) 0
+    set hold(id) [after 450 ::lumen::act::_hold_tick]
+}
+
+proc ::lumen::act::hold_stop {} {
+    variable hold
+    if { $hold(id) ne "" } { after cancel $hold(id) }
+    set hold(id) "" ; set hold(key) "" ; set hold(n) 0
+}
+
+proc ::lumen::act::_hold_tick {} {
+    variable hold
+    set hold(id) ""
+    if { $hold(key) eq "" } { return }
+    incr hold(n)
+    if { $hold(n) > 80 || [dui page current] ne "off" \
+             || ![_step_once $hold(key) $hold(dir)] } {
+        hold_stop
+        return
+    }
+    set hold(id) [after [expr {max(60, 140 - 8 * $hold(n))}] ::lumen::act::_hold_tick]
+}
+
+# One step of one stepper, then its value repainted. 1 if the value moved,
+# 0 at a clamp or when the write failed (both end a hold).
+proc ::lumen::act::_step_once { key dir } {
+    switch -- $key {
+        grind   { set moved [adjust_grind $dir] }
+        dose    { set moved [adjust_dose $dir] }
+        yield   { set moved [adjust_yield $dir] }
+        default { return 0 }
+    }
+    if { $moved } { _repaint $key }
+    return $moved
+}
+
+# Paint a stepper's value now instead of on the next refresh tick. The
+# tags are the value items' own (build_home); the tick keeps writing the
+# same text, so the two never disagree.
+proc ::lumen::act::_repaint { key } {
+    switch -- $key {
+        grind { .can itemconfigure lumen_sv_grind -text [::lumen::data::next_grind] }
+        dose  { .can itemconfigure lumen_sv_dose -text [::lumen::data::next_dose] }
+        yield { .can itemconfigure lumen_sv_yield -text [::lumen::data::next_yield] }
+    }
+    if { $key in {dose yield} } {
+        .can itemconfigure lumen_sn_yield -text [::lumen::data::next_ratio_note]
+    }
+}
+
+proc ::lumen::act::_save_soon { what } {
+    variable dirty
+    set dirty($what) 1
+    if { $dirty(id) ne "" } { after cancel $dirty(id) }
+    set dirty(id) [after 700 ::lumen::act::_save_now]
+}
+
+proc ::lumen::act::_save_now {} {
+    variable dirty
+    if { $dirty(id) ne "" } { after cancel $dirty(id) }
+    set dirty(id) ""
+    if { $dirty(dye) } {
+        set dirty(dye) 0
+        if { [catch { plugins save_settings DYE } err] } {
+            msg -ERROR "Lumen: could not save DYE's next-shot values: $err"
+        }
+        # DYE keeps a human-readable summary of the next shot; refresh it
+        # once per run of taps, the way its own stepper does per change.
+        _dye_next_desc
+    }
+    if { $dirty(core) } {
+        set dirty(core) 0
+        if { [catch { save_settings } err] } {
+            msg -ERROR "Lumen: could not save the next-shot settings: $err"
+        }
+    }
+}
+
+# The lift that ends a hold, on the whole canvas (see above). Bound once,
+# while skin.tcl is sourced; `+` keeps every binding the core already has.
+bind .can [dui platform button_unpress] {+::lumen::act::hold_stop}
+
 proc ::lumen::act::grind_popup {} {
-    if { [catch { ::plugins::GrindAdvisor::show_last_recommendation } err] } {
+    if { [catch {
+        if { ![::lumen::plugin_on GrindAdvisor] || [info procs ::plugins::GrindAdvisor::show_last_recommendation] eq "" } {
+            error "the Grind Advisor plugin is not loaded"
+        }
+        ::plugins::GrindAdvisor::show_last_recommendation
+    } err] } {
         msg -ERROR "Lumen: could not open the Grind Advisor result: $err"
     }
 }
@@ -4158,6 +4859,7 @@ proc ::lumen::act::grind_popup {} {
 # popup. On an older GrindAdvisor the proc is absent, so fall back to the
 # result popup rather than leaving a dead button.
 proc ::lumen::act::grind_curve {} {
+    if { ![::lumen::plugin_on GrindAdvisor] } { grind_popup ; return }
     if { [info procs ::plugins::GrindAdvisor::show_calibration_curve] eq "" } {
         msg -NOTICE "Lumen: GrindAdvisor has no calibration curve, opening the result popup instead"
         grind_popup
@@ -4169,7 +4871,12 @@ proc ::lumen::act::grind_curve {} {
 }
 
 proc ::lumen::act::dye_next {} {
-    if { [catch { ::plugins::DYE::open -which_shot next } err] } {
+    if { [catch {
+        if { ![::lumen::plugin_on DYE] || [info procs ::plugins::DYE::open] eq "" } {
+            error "the DYE plugin is not loaded"
+        }
+        ::plugins::DYE::open -which_shot next
+    } err] } {
         msg -ERROR "Lumen: could not open DYE next shot: $err"
     }
 }
@@ -4293,9 +5000,17 @@ namespace eval ::lumen::act {
 # 0.58.0: the cleaning banner's tap. Only while the banner shows AND MT
 # holds a switch-back for the loaded profile; otherwise the band is inert
 # (no flash -- nothing on the chart legend was ever tappable).
+# 0.64.1: a stale run counts (MT's cancel_profile_run switches it back too).
 proc ::lumen::act::clean_banner_tap {} {
+    # 0.64.4: never with MT installed but not enabled (mt_run says no run
+    # then too; the check is repeated here because this tap loads a profile).
+    if { ![::lumen::plugin_on MaintenanceTracker] } { return }
     if { ![::lumen::data::clean_loaded] || [::lumen::data::mt_run] eq "" } { return }
     if { [info procs ::plugins::MaintenanceTracker::cancel_profile_run] eq "" } { return }
+    # 0.64.5: MT's answer comes through run_status (mt_tap_note), never
+    # from cancel_profile_run's return value.
+    set ::lumen::cbanner_tap_at [clock seconds]
+    set ::lumen::cbanner_fb ""
     if { [catch { ::plugins::MaintenanceTracker::cancel_profile_run } err] } {
         msg -ERROR "Lumen: Maintenance Tracker switch-back failed: $err"
     }
@@ -4525,29 +5240,77 @@ proc ::lumen::act::set_dose_from_scale {} {
 #   ratio  -- DSx2 procs_vars.tcl "er" stepper: a ratio change is just a
 #             yield write of dose * new_ratio.
 # Every path clamps, so holding the button cannot write junk.
+#
+# 0.65.0: each adjuster takes ONE step in direction dir (hold_start /
+# _hold_tick call it), returns 1 if the value moved and 0 at a clamp or on
+# a failed write, and leaves the file writes to _save_soon (the values
+# themselves change in memory at once).
 
-proc ::lumen::act::adjust_grind { delta } {
+proc ::lumen::act::adjust_grind { dir } {
     # Read the same source the strip displays (DYE's staged value first).
     set cur [::lumen::data::_field grinder_setting]
     if { ![string is double -strict $cur] } { set cur 0 }
-    set dir [expr {$delta >= 0 ? 1 : -1}]
-    set new [expr {double($cur) + $dir * [_accel_step grind $dir]}]
+    set dir [expr {$dir >= 0 ? 1 : -1}]
+    set new [_step_from $cur $dir [::lumen::step_of grind]]
     if { $new < 0 } { set new 0 } elseif { $new > 100 } { set new 100 }
     set new [format %.1f $new]
+    if { $new eq [format %.1f $cur] } { return 0 }
     if { [catch {
-        if { [info exists ::plugins::DYE::settings(next_grinder_setting)] } {
+        if { [::lumen::data::dye_live] && [info exists ::plugins::DYE::settings(next_grinder_setting)] } {
             set ::plugins::DYE::settings(next_grinder_setting) $new
-            plugins save_settings DYE
+            _save_soon dye
         }
         set ::settings(grinder_setting) $new
-        save_settings
+        _save_soon core
     } err] } {
         msg -ERROR "Lumen: could not change the grind setting: $err"
-        return
+        return 0
     }
-    # DYE keeps a human-readable summary of the next shot; refresh it the way
-    # its own stepper does. Absent or old DYE: nothing to refresh.
-    catch { ::plugins::DYE::shots::define_next_desc }
+    return 1
+}
+
+# 0.68.0 (owner request 2026-12-20): after a bag arrow has switched the
+# bag, the next-shot grind follows it -- set to the number the grind tile
+# shows for that bag (data::grind_target: its recommendation, else its
+# starting estimate), so the set value no longer stays on the bag just
+# left. The writes are adjust_grind's, verbatim: DYE's staged value and
+# ::settings(grinder_setting) in memory now, one deferred save. Returns 1
+# if the grind changed.
+#
+# Left alone (0) when the tile has no number, and on a Grind Advisor
+# without recommendation_for_current_bag: grind_rec's fallbacks for those
+# builds can hand over the recommendation of the bag just left.
+proc ::lumen::act::grind_follow_bag {} {
+    if { [info procs ::plugins::GrindAdvisor::recommendation_for_current_bag] eq "" } { return 0 }
+    set new [::lumen::data::grind_target]
+    if { $new eq "" } {
+        msg -INFO "Lumen: no grind for this bag yet, the next-shot grind stays as it is"
+        return 0
+    }
+    if { $new < 0 || $new > 100 } {
+        msg -NOTICE "Lumen: grind $new for this bag is outside 0..100, the next-shot grind stays as it is"
+        return 0
+    }
+    set cur [::lumen::data::_field grinder_setting]
+    if { $cur eq $new } { return 0 }
+    if { [::lumen::data::dye_live] && [info exists ::plugins::DYE::settings(next_grinder_setting)] } {
+        set ::plugins::DYE::settings(next_grinder_setting) $new
+        _save_soon dye
+    }
+    set ::settings(grinder_setting) $new
+    _save_soon core
+    msg -INFO "Lumen: next-shot grind set to $new for this bag (was '$cur')"
+    return 1
+}
+
+# 0.64.2: the one DYE summary refresh both steppers use. Absent, disabled
+# or old DYE is tested, not caught (a swallowed error left errorInfo dirty
+# for the core's BLE error line); a real failure is logged.
+proc ::lumen::act::_dye_next_desc {} {
+    if { ![::lumen::plugin_on DYE] || [info procs ::plugins::DYE::shots::define_next_desc] eq "" } { return }
+    if { [catch { ::plugins::DYE::shots::define_next_desc } err] } {
+        msg -ERROR "Lumen: DYE's next-shot summary did not refresh: $err"
+    }
 }
 
 # ---- machine steppers (Lumen settings page) -------------------------------
@@ -4730,49 +5493,49 @@ proc ::lumen::act::adjust_water_low { delta } {
     }
 }
 
-proc ::lumen::act::adjust_dose { delta } {
+proc ::lumen::act::adjust_dose { dir } {
     set cur [::lumen::data::_s ::settings(grinder_dose_weight)]
     if { ![string is double -strict $cur] } { set cur 0 }
-    set dir [expr {$delta >= 0 ? 1 : -1}]
-    set new [expr {double($cur) + $dir * [_accel_step dose $dir]}]
+    set dir [expr {$dir >= 0 ? 1 : -1}]
+    set new [_step_from $cur $dir [::lumen::step_of dose]]
     # DSx2's dose stepper clamps 2..40; a dose outside that is a mis-tap.
     if { $new < 2 } { set new 2 } elseif { $new > 40 } { set new 40 }
     set new [format %.1f $new]
+    if { $new eq [format %.1f $cur] } { return 0 }
     if { [catch {
-        if { [info exists ::plugins::DYE::settings(next_grinder_dose_weight)] } {
+        if { [::lumen::data::dye_live] && [info exists ::plugins::DYE::settings(next_grinder_dose_weight)] } {
             set ::plugins::DYE::settings(next_grinder_dose_weight) $new
-            plugins save_settings DYE
+            _save_soon dye
         }
         set ::settings(grinder_dose_weight) $new
-        save_settings
+        _save_soon core
     } err] } {
         msg -ERROR "Lumen: could not change the dose: $err"
-        return
+        return 0
     }
-    catch { ::plugins::DYE::shots::define_next_desc }
+    return 1
 }
 
-proc ::lumen::act::_write_yield { new } {
-    if { ![string is double -strict $new] } { return }
+proc ::lumen::act::adjust_yield { dir } {
+    set cur [::lumen::data::_target_raw]
+    if { ![string is double -strict $cur] } { set cur 0 }
+    set dir [expr {$dir >= 0 ? 1 : -1}]
+    set new [_step_from $cur $dir [::lumen::step_of yield]]
     if { $new < 0 } { set new 0 } elseif { $new > 200 } { set new 200 }
     set new [format %.1f $new]
+    if { $new eq [format %.1f $cur] } { return 0 }
     if { [catch {
         if { [string trim [::lumen::data::_s ::settings(settings_profile_type)]] eq "settings_2c" } {
             set ::settings(final_desired_shot_weight_advanced) $new
         } else {
             set ::settings(final_desired_shot_weight) $new
         }
-        save_settings
+        _save_soon core
     } err] } {
         msg -ERROR "Lumen: could not change the target yield: $err"
+        return 0
     }
-}
-
-proc ::lumen::act::adjust_yield { delta } {
-    set cur [::lumen::data::_target_raw]
-    if { ![string is double -strict $cur] } { set cur 0 }
-    set dir [expr {$delta >= 0 ? 1 : -1}]
-    _write_yield [expr {double($cur) + $dir * [_accel_step yield $dir]}]
+    return 1
 }
 
 # 0.21.0 removed ::lumen::act::adjust_ratio. The RATIO stepper gave up its
@@ -4807,13 +5570,42 @@ proc ::lumen::act::reconnect_scale {} {
     }
 }
 
+# 0.67.0 (owner request): a tap on the home weight readout TARES a connected
+# scale and only reconnects one that is not connected. The mechanism is
+# Streamline's scale_tare_or_reconnect (Streamline/skin.tcl:688): connected
+# -> ::device::scale::tare (device_scale.tcl:321) + a "Tare" toast through
+# the core's popup; otherwise the reconnect above. The core's tare declines a
+# second request inside its 1 s holdoff by itself, so a double tap is one tare.
+# One guard Streamline lacks: no tare while water flows
+# (::de1::state::is_flow_state -- espresso, steam, hot water, flush). The core
+# tares on its own before a shot; a hand tare mid-pour would zero the weight
+# that stop-on-weight is counting. Home is not on screen then anyway; this
+# keeps it so if a page switch ever lags.
+proc ::lumen::act::scale_tap {} {
+    if { ![::lumen::data::scale_connected] } {
+        reconnect_scale
+        return
+    }
+    if { [info commands ::de1::state::is_flow_state] ne "" \
+            && [::de1::state::is_flow_state] } {
+        msg -NOTICE "Lumen: tare declined while water is flowing"
+        return
+    }
+    if { [catch {
+        ::device::scale::tare
+        popup [translate "Tare"]
+    } err] } {
+        msg -ERROR "Lumen: could not tare the scale: $err"
+    }
+}
+
 # Opens the Shot History Editor's card list -- the shortcut for editing and
 # soft-deleting past shots. open_page is the plugin's public entry, and its
 # settings page captures the page it was opened from by itself, so Done
 # returns straight back here with no bookkeeping on our side.
 proc ::lumen::act::shot_history {} {
     if { [catch {
-        if { [info procs ::plugins::ShotHistoryEditor::open_page] eq "" } {
+        if { ![::lumen::plugin_on ShotHistoryEditor] || [info procs ::plugins::ShotHistoryEditor::open_page] eq "" } {
             error "the Shot History Editor plugin is not loaded"
         }
         ::plugins::ShotHistoryEditor::open_page ShotHistoryEditor_settings
@@ -4829,7 +5621,7 @@ proc ::lumen::act::shot_history {} {
 # contract as the Shot History shortcut above -- no bookkeeping on our side.
 proc ::lumen::act::open_grind_advisor {} {
     if { [catch {
-        if { [info procs ::plugins::GrindAdvisor::open_settings_dialog] eq "" } {
+        if { ![::lumen::plugin_on GrindAdvisor] || [info procs ::plugins::GrindAdvisor::open_settings_dialog] eq "" } {
             error "the Grind Advisor plugin is not loaded"
         }
         ::plugins::GrindAdvisor::open_settings_dialog GrindAdvisor_settings
@@ -4845,7 +5637,7 @@ proc ::lumen::act::open_grind_advisor {} {
 # accepts), so Done returns straight here with no bookkeeping on our side.
 proc ::lumen::act::open_maintenance {} {
     if { [catch {
-        if { [info procs ::plugins::MaintenanceTracker::open_page] eq "" } {
+        if { ![::lumen::plugin_on MaintenanceTracker] || [info procs ::plugins::MaintenanceTracker::open_page] eq "" } {
             error "the Maintenance Tracker plugin is not loaded"
         }
         ::plugins::MaintenanceTracker::open_page MaintenanceTracker_settings
@@ -4863,7 +5655,7 @@ proc ::lumen::act::open_maintenance {} {
 # plugin: the tap logs the error and does nothing else.
 proc ::lumen::act::open_drinkmenu {} {
     if { [catch {
-        if { [info procs ::plugins::DrinkMenu::open_page] eq "" } {
+        if { ![::lumen::plugin_on DrinkMenu] || [info procs ::plugins::DrinkMenu::open_page] eq "" } {
             error "the Drink Menu plugin is not loaded"
         }
         ::plugins::DrinkMenu::open_page DrinkMenu_main
@@ -4885,8 +5677,8 @@ proc ::lumen::act::open_drinkmenu {} {
 #          branch that applies the removed=0 filter, and it avoids the
 #          lookup-table branch, which reads an undefined `lookup_order_by`
 #          (SDB.tcl:2723 -- its assignment is commented out at 2657).
-#   clock  ::plugins::SDB::shots_using_category bean_desc <value> clock
-#          Newest first, so [lindex ... 0] is that bag's most recent shot.
+#   source ::lumen::act::_bag_source <bag> (0.62.2, below): the bag's newest
+#          LIVE shot file, through ::plugins::SDB::shots.
 #   apply  ::plugins::DYE::shots::source_next_from <clock> {} beans
 #          "beans" is resolved by DYE through
 #          `metadata fields -domain shot -section beans`, so it copies the
@@ -4895,40 +5687,70 @@ proc ::lumen::act::open_drinkmenu {} {
 #
 # Every call is guarded: with SDB or DYE missing this logs and does nothing
 # rather than throwing inside a button handler.
-# The shot clocks for one bag, newest first.
 #
-# WORKAROUND for a real defect in SDB, hit on the tablet in 0.21.0: for
-# bean_desc the data dictionary gives db_table = V_shot rather than "shot", so
-# shots_using_category takes its aliased branch and builds
+# The shot a cycled bag is sourced from (0.62.2): {clock path real}, or {}
+# when no file of the bag is left on disk.
 #
-#   SELECT DISTINCT clock FROM V_shot t INNER JOIN V_shot s ON t.clock=s.clock
+# Up to 0.62.1 this was the bag's newest clock from
+# SDB::shots_using_category bean_desc <bag> t.clock. That query's aliased
+# V_shot branch has no removed=0 filter (the plain `shot` branch has one),
+# so once the bag's newest shot was soft-deleted in the Shot History
+# Editor, the dead clock came first. DYE's source_next_from then found no
+# file, re-applied the shot it had loaded before (the bag you were on),
+# saved and returned 1. The chart switched and the plan did not (Hai Goji
+# Hambela on the tablet, 2026-10-15).
 #
-# where the bare `clock` is ambiguous across both aliases. SQLite rejects it
-# with "ambiguous column name: clock" and the cycler could never resolve a
-# clock. Qualifying it as t.clock through the documented `return_what`
-# parameter produces valid SQL and the ordering SDB already intends
-# (ORDER BY t.clock DESC).
-#
-# Both spellings are tried, qualified first: t.clock is correct for the
-# aliased branch that bean_desc actually takes, and the bare form is the right
-# one if a future SDB maps bean_desc onto the plain `shot` table, where there
-# is no `t` to qualify. Neither is assumed to work.
-proc ::lumen::act::_bag_clocks { bag } {
-    foreach form {t.clock clock} {
-        if { ![catch {
-            set c [::plugins::SDB::shots_using_category bean_desc $bag $form]
-        } err] } {
-            if { [llength $c] > 0 } { return $c }
-        } else {
-            msg -DEBUG "Lumen: bag clock lookup via '$form' failed: $err"
+# Now through SDB::shots, whose exc_removed 1 adds removed=0, with each
+# clock checked against its own file before it is used (the app's
+# clock -> filename rule, as last_shot_candidates):
+#   1. the bag's newest live REAL espresso: cleaning / calibrate rows are
+#      skipped in SQL, the file must exist and pass _shot_reject_reason
+#      (the 0.43.0 test the chart uses). real = 1.
+#   2. else the bag's newest live file of any kind, so a bag holding only
+#      cleaning runs or short shots stays reachable and never blocks the
+#      walk to the older bags behind it. Its bean fields are the bag's, so
+#      the plan comes from it; the chart does not (real = 0).
+# Read only: SDB's public read API plus reads of history/ files.
+proc ::lumen::act::_bag_source { bag } {
+    if { ![::lumen::plugin_on SDB] } { error "the SDB plugin is not enabled" }
+    if { [info procs ::plugins::SDB::shots] eq "" \
+      || [info procs ::plugins::SDB::string2sql] eq "" } {
+        error "the SDB plugin has no shot query"
+    }
+    set dir [file join [::lumen::data_root] history]
+    set bagf "bean_desc=[::plugins::SDB::string2sql $bag]"
+    set bev "COALESCE(beverage_type,'') NOT IN ('cleaning','calibrate')"
+    set gone {}
+    foreach {filter real} [list "$bagf AND $bev" 1 $bagf 0] {
+        foreach c [::plugins::SDB::shots clock 1 $filter 12 "clock DESC"] {
+            if { ![string is integer -strict $c] } { continue }
+            set f "$dir/[clock format $c -format %Y%m%dT%H%M%S].shot"
+            if { $f in $gone } { continue }
+            if { ![file isfile $f] } {
+                msg -NOTICE "Lumen: bag '$bag': [file tail $f] is gone, skipped"
+                lappend gone $f
+                continue
+            }
+            if { !$real } { return [list $c $f 0] }
+            if { [catch {
+                array set props [encoding convertfrom utf-8 [read_binary_file $f]]
+            } err] } {
+                msg -NOTICE "Lumen: bag '$bag': could not read [file tail $f]: $err"
+                continue
+            }
+            set why [::lumen::_shot_reject_reason props]
+            array unset props
+            if { $why eq "" } { return [list $c $f 1] }
+            msg -INFO "Lumen: bag '$bag': skipping [file tail $f]: $why"
         }
     }
     return {}
 }
 
 # (0.43.0: _bag_last_shot_file is gone -- the cycler loads through
-# ::lumen::load_last_shot_curves with the bag name, the same resolver as
-# startup, so the bag's cleaning runs are skipped here too.)
+# ::lumen::load_last_shot_curves, so the bag's cleaning runs are skipped
+# here too. 0.62.2: with the file _bag_source chose when it is a real
+# espresso, else with the bag name, the same resolver as startup.)
 
 proc ::lumen::act::cycle_bag { dir } {
     # 0.61.0: the three early exits below are plain `return`s INSIDE the
@@ -4937,10 +5759,10 @@ proc ::lumen::act::cycle_bag { dir } {
     # with an empty message (found by the SHE Bags-view review, 2026-10-02).
     # Only code 1 is an error.
     if { [catch {
-        if { [info procs ::plugins::SDB::available_categories] eq "" } {
+        if { ![::lumen::plugin_on SDB] || [info procs ::plugins::SDB::available_categories] eq "" } {
             error "the SDB plugin is not loaded"
         }
-        if { [info procs ::plugins::DYE::shots::source_next_from] eq "" } {
+        if { ![::lumen::plugin_on DYE] || [info procs ::plugins::DYE::shots::source_next_from] eq "" } {
             error "the DYE plugin is not loaded"
         }
 
@@ -4975,19 +5797,43 @@ proc ::lumen::act::cycle_bag { dir } {
         set want [lindex $bags $target]
         if { $want eq $cur } { return }
 
-        set clocks [_bag_clocks $want]
-        if { [llength $clocks] == 0 } {
-            error "no shots found for bag '$want'"
+        set src [_bag_source $want]
+        if { [llength $src] != 3 } {
+            error "no shot file left for bag '$want'"
         }
-        ::plugins::DYE::shots::source_next_from [lindex $clocks 0] {} beans
-        msg -INFO "Lumen: next shot bag set to '$want'"
+        lassign $src clk path real
+        set rc [::plugins::DYE::shots::source_next_from $clk {} beans]
+
+        # 0.62.2: DYE's answer alone proves nothing. Given a clock whose file
+        # is gone, it re-applies the shot it loaded before and still returns
+        # 1. The switch happened only if the plan now names the wanted bag:
+        # the Shot History Editor's post-check (ShotHistoryEditor.tcl ~5782),
+        # on the same string the dots compare.
+        regsub -all { +} [string trim $want] " " want_n
+        set got [::lumen::current_bag]
+        if { $rc ne "1" || $got ne $want_n } {
+            error "DYE did not switch the next shot to '$want' (it returned '$rc', the plan reads '$got')"
+        }
+        msg -INFO "Lumen: next shot bag set to '$want' from [file tail $path]"
+
+        # 0.68.0: the next-shot grind follows the bag. As with the chart
+        # below, a failure here must not undo the cycle.
+        if { [catch { grind_follow_bag } gerr] } {
+            msg -ERROR "Lumen: could not set the grind for '$want': $gerr"
+        }
 
         # 0.30.0 (owner request): the chart and LAST SHOT card follow the
-        # bag, like the grind tile has since 0.22.0. 0.43.0: through the
-        # shared resolver, so the bag's last REAL shot is what loads (a
-        # cleaning run recorded under this bag is skipped). Failure here
-        # must not undo the cycle itself, which has already succeeded.
-        if { [catch { ::lumen::load_last_shot_curves 1 "" $want } lerr] } {
+        # bag, like the grind tile has since 0.22.0. 0.62.2: from the very
+        # file the plan came from when it is a real espresso; when the bag
+        # only has cleaning runs or short shots, through the 0.43.0 resolver,
+        # which never puts those on the chart. Failure here must not undo
+        # the cycle itself, which has already succeeded.
+        if { $real } {
+            set lcmd [list ::lumen::load_last_shot_curves 1 $path]
+        } else {
+            set lcmd [list ::lumen::load_last_shot_curves 1 "" $want]
+        }
+        if { [catch $lcmd lerr] } {
             msg -ERROR "Lumen: could not load '$want' last shot: $lerr"
         }
     } err] == 1 } {
@@ -4997,6 +5843,9 @@ proc ::lumen::act::cycle_bag { dir } {
 
 proc ::lumen::act::scan_bag {} {
     if { [catch {
+        if { ![::lumen::plugin_on BeanScanner] || [info procs ::plugins::BeanScanner::open_page] eq "" } {
+            error "the Bean Scanner plugin is not loaded"
+        }
         # BeanScanner >= 0.3.0 exposes set_return_page for exactly this: it
         # records where we came from AND marks that we entered at a sub-page,
         # so Cancel comes straight back here instead of via its settings
@@ -5390,7 +6239,9 @@ proc ::lumen::step_tap { p sx sy sw sh side command label } {
 #  gradient as a one-column photo zoomed to the page width, every panel and
 #  pill as an RGBA PNG with a soft shadow (DrinkMenu v1.12.0's encoder
 #  pattern), composited over it and written to lumen_<page>_custom.png in
-#  the resolution folder dui already resolves. A signature file records the
+#  the data-root cache (0.64.0, custom::art_dir; the skin folder's
+#  resolution folder before), handed to dui by full path (::lumen::bg_ref).
+#  A signature file records the
 #  colours they were drawn from, so a launch with unchanged colours draws
 #  nothing. If drawing fails the pages fall back to -bg_color plus the
 #  vector glass primitive -- a generation behind, never blank.
@@ -6661,6 +7512,37 @@ proc ::lumen::custom::signature { pr } {
     return "4 $base [dict get $pr bh] [dict get $pr bs] [dict get $pr ah] [dict get $pr as]"
 }
 
+# 0.64.0 (de1app PR #369 review): where the custom theme's generated files
+# live -- <data root>/skin_settings/Lumen/cache/<W>x<H>/ (upstream:
+# [skin_settings_directory Lumen], whose own comment names caches as its
+# job). Until 0.63.2 they went into skins/Lumen/<W>x<H>/, the code folder:
+# read-only in packaged builds, and wiped by the core updater on screens
+# other than 2560x1600 / 1280x800. Files left there by older versions are
+# never read again (and never deleted by Lumen). Creates the folder; throws
+# only on a genuinely unwritable data root.
+proc ::lumen::custom::art_dir { W H } {
+    return [::lumen::_skin_data_dir cache ${W}x${H}]
+}
+
+# The one-line text of a stamp file (.sig / .baking), or "" when there is
+# none. Tests first and logs a real failure, so the expected "not there
+# yet" of a first bake never leaves an error behind in errorInfo; the
+# channel is closed even when the read fails.
+proc ::lumen::custom::_read_stamp { path } {
+    if { ![file isfile $path] } { return "" }
+    if { [catch { set fh [open $path r] } err] } {
+        msg -NOTICE "Lumen: could not open [file tail $path]: $err"
+        return ""
+    }
+    set rc [catch { read $fh } d]
+    close $fh
+    if { $rc } {
+        msg -NOTICE "Lumen: could not read [file tail $path]: $d"
+        return ""
+    }
+    return [string trim $d]
+}
+
 # Makes sure lumen_*_custom.png exist for the screen and match the saved
 # colours; draws them when they do not. Returns 1 when every file is in
 # place, 0 when drawing was impossible (no Tk, write failed) -- the caller
@@ -6673,7 +7555,10 @@ proc ::lumen::custom::ensure_bake { {base ""} } {
     if { [info commands image] eq "" } { return 0 }
     lassign [screen] W H
     if { $W <= 0 || $H <= 0 } { return 0 }
-    set dir "[homedir]/skins/Lumen/${W}x${H}"
+    if { [catch { set dir [art_dir $W $H] } err] } {
+        msg -ERROR "Lumen: no folder for the custom theme backgrounds: $err"
+        return 0
+    }
     set pr [prefs]
     if { $base eq "" } { set base [dict get $pr eff] }
     dict set pr eff $base
@@ -6684,8 +7569,7 @@ proc ::lumen::custom::ensure_bake { {base ""} } {
     dict for {name spec} $pages {
         if { ![file isfile "$dir/[dict get $spec out]$sfx.png"] } { set have 0 }
     }
-    set old ""
-    catch { set fh [open $sigfile r] ; set old [string trim [read $fh]] ; close $fh }
+    set old [_read_stamp $sigfile]
     if { $have && $old eq $sig } { return 1 }
 
     # 0.50.1 safety net: a bake that never returns (the Sea glass hang)
@@ -6696,8 +7580,7 @@ proc ::lumen::custom::ensure_bake { {base ""} } {
     # the colours change or the marker is cleared by hand.
     set marker "$dir/lumen$sfx.baking"
     if { [file exists $marker] } {
-        set was ""
-        catch { set fh [open $marker r] ; set was [string trim [read $fh]] ; close $fh }
+        set was [_read_stamp $marker]
         file delete -force $marker
         if { $was eq $sig } {
             msg -ERROR "Lumen: the last bake of this custom set ($sig) never finished; not trying it again at load"
@@ -6834,8 +7717,23 @@ proc ::lumen::apply_theme { mode } {
     return 1
 }
 
+# 0.64.0: what dui is handed for page background `img` in the current
+# theme. Shipped dark / light art by bare name, so dui's resolver finds it
+# (the screen's folder, else a rescale from 2560x1600). The custom theme's
+# generated art by FULL path in its data-root cache (custom::art_dir): a
+# bare custom name would let dui pick up stale pre-0.64.0 files still
+# sitting in skins/Lumen/<W>x<H>/, which is one of its image dirs.
+proc ::lumen::bg_ref { img } {
+    if { $::lumen::theme_mode eq "custom" } {
+        lassign [::lumen::custom::screen] W H
+        return [file join [::lumen::custom::art_dir $W $H] "$img$::lumen::_bg_suffix.png"]
+    }
+    return "$img$::lumen::_bg_suffix.png"
+}
+
 # The photo for one background file of the current theme, through dui's
-# own resolver (screen-size folder, 2560x1600 rescale fallback). Reuses
+# own resolver (screen-size folder, 2560x1600 rescale fallback; a full
+# path, as bg_ref gives for custom, is taken as it is). Reuses
 # the image dui loaded at page add when it has one; otherwise Lumen owns
 # it. A custom file is re-read from disk on every swap, because the same
 # filename holds different pixels after a re-bake.
@@ -6876,7 +7774,7 @@ proc ::lumen::_swap_backgrounds {} {
         foreach id [$can find withtag "pages&&$page"] {
             if { [$can type $id] eq "image" } {
                 if { $file eq "" } { continue }
-                set img [_bg_photo "$file$::lumen::_bg_suffix.png"]
+                set img [_bg_photo [bg_ref $file]]
                 $can itemconfigure $id -image $img
                 lappend in_use $img
             } else {
@@ -7002,7 +7900,8 @@ catch {
 }
 # 0.59.0: the Auto schedule's sunrise / sunset position, before the first
 # palette picks a half. Logged, never fatal: the fixed times remain.
-if { [catch { ::lumen::sun::resolve } err] } {
+# 0.64.2: only when Auto is in force (sun::boot); otherwise lazily, or never.
+if { [catch { ::lumen::sun::boot } err] } {
     msg -ERROR "Lumen: sun times: $err"
 }
 ::lumen::set_palette $::lumen::theme_mode
@@ -7060,7 +7959,7 @@ proc ::lumen::_page_bg_args { img } {
     if { $::lumen::theme_mode eq "custom" && !$::lumen::_custom_baked } {
         return [list -bg_color $::lumen::C(bg)]
     }
-    return [list -bg_img "$img$::lumen::_bg_suffix.png"]
+    return [list -bg_img [::lumen::bg_ref $img]]
 }
 
 dui page add off            {*}[::lumen::_page_bg_args lumen_home]
@@ -7570,16 +8469,35 @@ proc ::lumen::build_home {} {
     #
     # 0.23.0: PROFILE left this row for the identity block, so three columns
     # now span 520..1116 on a 210 pitch instead of four on a 206 pitch.
+    #
+    # 0.65.0: a pill's command is hold_start, which takes the first step on
+    # the press and repeats while the finger stays down (the settings
+    # page's steppers keep plain one-shot commands: they send to the
+    # machine). Each value item carries a lumen_sv_<key> tag so a step
+    # repaints it at once.
     set i 0
-    foreach {k code minus_code plus_code what} [list \
-        [translate "GRIND"]  {[::lumen::data::next_grind]} \
-            {::lumen::act::adjust_grind -0.1} {::lumen::act::adjust_grind 0.1} "Grind" \
-        [translate "DOSE"]   {[::lumen::data::next_dose]} \
-            {::lumen::act::adjust_dose -0.1}  {::lumen::act::adjust_dose 0.1}  "Dose" \
-        [translate "YIELD"]  {[::lumen::data::next_yield]} \
-            {::lumen::act::adjust_yield -0.1} {::lumen::act::adjust_yield 0.1} "Yield" ] {
+    foreach {k code key what} [list \
+        [translate "GRIND"]  {[::lumen::data::next_grind]} grind "Grind" \
+        [translate "DOSE"]   {[::lumen::data::next_dose]}  dose  "Dose" \
+        [translate "YIELD"]  {[::lumen::data::next_yield]} yield "Yield" ] {
         set kx [expr {$L(bean_fact_x) + $i * $L(bean_fact_w)}]
         txt $p $kx $by2 $k -font $L(font_label) -fill $C(ink_3)
+        set minus_code [list ::lumen::act::hold_start $key -1]
+        set plus_code  [list ::lumen::act::hold_start $key 1]
+
+        # The group's step, a crema link right-aligned over the + pill
+        # ("Step 0.1"); a tap cycles 0.1 / 0.5 / 1.0 (0.65.0 grind, 0.66.0
+        # dose and yield, owner requests). Its zone is the whole label row
+        # of the group, from 16 above the label down to 2 short of the
+        # pills' own zones (step_hit_v), so it never takes a stepper tap.
+        set gw [expr {2 * $L(step_w) + 2 * $L(step_gap) + $L(step_val_w)}]
+        var $p [expr {$kx + $gw}] $by2 "\[::lumen::data::step_label $key\]" \
+            -font $L(font_label) -fill $C(crema_ink) -anchor ne -justify right \
+            -tags lumen_${key}_step_lbl
+        set zy1 [expr {$by2 - 16}]
+        set zy2 [expr {$L(step_y) - $L(step_hit_v) - 2}]
+        tap $p $kx $zy1 $gw [expr {$zy2 - $zy1}] \
+            [list ::lumen::act::toggle_step $key] "$what step" label
 
         set mx $kx
         set px2 [expr {$kx + $L(step_w) + $L(step_gap) + $L(step_val_w) + $L(step_gap)}]
@@ -7606,14 +8524,14 @@ proc ::lumen::build_home {} {
         if { $what eq "Yield" } {
             var $p $vx [expr {$L(step_y) + 16}] $code \
                 -font $L(font_data) -fill $C(ink) \
-                -anchor center -justify center
+                -anchor center -justify center -tags lumen_sv_yield
             var $p $vx [expr {$L(step_y) + 38}] \
                 {[::lumen::data::next_ratio_note]} \
                 -font $L(font_caption) -fill $C(ink_3) \
-                -anchor center -justify center
+                -anchor center -justify center -tags lumen_sn_yield
         } else {
             var $p $vx $mid_y $code -font $L(font_data) -fill $C(ink) \
-                -anchor center -justify center
+                -anchor center -justify center -tags lumen_sv_$key
         }
 
         incr i
@@ -7632,11 +8550,12 @@ proc ::lumen::build_home {} {
     var $p [expr {$L(scale_read_x) + $L(scale_read_w) / 2.0}] $mid \
         {[::lumen::data::scale_weight_line]} \
         -font $L(font_data) -fill $C(ink_2) -anchor center -justify center
-    # The readout was a dead zone. Tapping it forces a scale reconnect --
-    # the affordance every other skin puts on its weight display, and the
-    # only way back once the core has spent its automatic retries.
+    # The readout was a dead zone. Tapping it tares a connected scale
+    # (0.67.0) and otherwise forces a reconnect -- the affordance every
+    # other skin puts on its weight display, and the only way back once the
+    # core has spent its automatic retries.
     tap $p $L(scale_read_x) $L(scale_y) $L(scale_read_w) $L(scale_h) \
-        {::lumen::act::reconnect_scale} "Scale"
+        {::lumen::act::scale_tap} "Scale"
 
     glass $p $L(scale_set_x) $L(scale_y) $L(scale_set_w) $L(scale_h) \
         -radius $L(radius_sm) -fill $C(crema_lo) -outline $C(crema_brd)
@@ -7857,6 +8776,10 @@ proc ::lumen::act::open_theme_picker {} {
 # (bh -> bs, ah -> as).
 proc ::lumen::act::theme_pick { key value {sat ""} } {
     variable ::lumen::custom::pend
+    # 0.64.6: tapping Auto is the user asking for the schedule: look up
+    # sunrise / sunset now (once per session) so the preview shows the half
+    # the sun wants, not the fixed fallback times.
+    if { $key eq "base" && $value eq "auto" } { ::lumen::sun::ensure }
     set pend($key) $value
     if { $sat ne "" && $key in {bh ah} } { set pend([string index $key 0]s) $sat }
     ::lumen::refresh_preview
@@ -7886,6 +8809,9 @@ proc ::lumen::act::theme_cancel {} {
 # during which nothing else moves), and names the failure if it fails.
 proc ::lumen::act::theme_apply {} {
     variable ::lumen::custom::pend
+    # 0.64.6: Done on an Auto base -- the bake must pick the half the sun
+    # wants, so the position is looked up first (no-op once known).
+    if { $pend(base) eq "auto" } { ::lumen::sun::ensure }
     set before [::lumen::custom::signature [::lumen::custom::prefs]]
     if { [catch {
         set ::settings(lumen_custom_base) $pend(base)
@@ -8620,14 +9546,27 @@ after 60000 ::lumen::auto_tick
 # and `proc ::plugins::DYE::...` would fail with "unknown namespace". Creating
 # it here is safe and additive: DYE's own `namespace eval ::plugins::DYE`
 # extends it, and the plugin framework's peek only adds variables to it.
-namespace eval ::plugins::DYE {}
-
-proc ::plugins::DYE::setup_ui_Lumen {} {
-    dui theme add DYE_Lumen
-    dui theme set DYE_Lumen
-    ::lumen::dye_aspects
-    msg -INFO "Lumen: DYE styled with the DYE_Lumen theme"
+# DYE themes a skin by calling ::plugins::DYE::setup_ui_<skin> when it
+# exists (DYE.tcl, `namespace which`).
+# 0.64.2 (de1app PR #369 review, point 4): only when DYE is installed
+# (`plugins available`, which globs the plugins folder; `loaded` would be
+# too early, plugins init runs after the skin). Without it no ::plugins::DYE
+# namespace is made, so an old core never reports an absent DYE as loaded.
+proc ::lumen::dye_hook_install {} {
+    if { ![llength [info commands ::plugins]] || ![string is true -strict [plugins available DYE]] } {
+        msg -INFO "Lumen: DYE not installed; no DYE theme hook"
+        return 0
+    }
+    namespace eval ::plugins::DYE {}
+    proc ::plugins::DYE::setup_ui_Lumen {} {
+        dui theme add DYE_Lumen
+        dui theme set DYE_Lumen
+        ::lumen::dye_aspects
+        msg -INFO "Lumen: DYE styled with the DYE_Lumen theme"
+    }
+    return 1
 }
+::lumen::dye_hook_install
 
 # The DYE_Lumen aspects from the CURRENT palette. 0.48.0: split out of the
 # hook so a live theme change can set them again before the DYE pages are
@@ -8765,16 +9704,22 @@ bind Canvas <KeyPress> {handle_keypress %k}
 
 # Deferred: the BLT vectors are created during app setup, which has not
 # finished while the skin is being sourced. Five seconds is comfortably after
-# startup and long before anyone pulls a shot.
-after 5000 {
+# startup and long before anyone pulls a shot. The bag list and SDB's save
+# hook wait for the same reason: SDB is a plugin and has not finished
+# loading while the skin is being sourced. 0.64.2: each step in its own
+# logged catch, so one failing never skips the others or reaches bgerror.
+proc ::lumen::_deferred_start {} {
     if { [catch { ::lumen::load_last_shot_curves } err] } {
         msg -ERROR "Lumen: loading the last shot curves failed: $err"
     }
-    # Same deferral, same reason: SDB is a plugin and has not finished
-    # loading while the skin is being sourced.
-    ::lumen::refresh_bag_list
-    ::lumen::hook_sdb_save
+    if { [catch { ::lumen::refresh_bag_list } err] } {
+        msg -ERROR "Lumen: the first bag list read failed: $err"
+    }
+    if { [catch { ::lumen::hook_sdb_save } err] } {
+        msg -ERROR "Lumen: could not follow SDB's shot save: $err"
+    }
 }
+after 5000 ::lumen::_deferred_start
 
 # 0.57.4: the bag list also follows SDB's own save. The page-show refresh
 # below fires the moment a shot ends, but SDB writes the new row later --
@@ -8783,12 +9728,14 @@ after 5000 {
 # the cached list without that bag: every dot hollow until an arrow tap
 # re-read SDB (owner report 2026-09-24). A leave trace on the hook SDB runs
 # on both paths re-reads once the row exists; one query per saved shot.
+namespace eval ::lumen { variable sdb_hooked 0 }   ;# 0.64.4: the trace is on (once per session)
 proc ::lumen::hook_sdb_save {} {
     set p ::plugins::SDB::save_espresso_to_history_hook
-    if { [info procs $p] eq "" } {
-        msg -INFO "Lumen: SDB save hook not found; the bag dots refresh on page show only"
+    if { ![::lumen::plugin_on SDB] || [info procs $p] eq "" } {
+        msg -INFO "Lumen: SDB save hook not found (SDB not installed or not enabled); the bag dots refresh on page show only"
         return
     }
+    set ::lumen::sdb_hooked 1
     if { [lsearch -exact [trace info execution $p] {leave ::lumen::refresh_bag_list}] >= 0 } { return }
     trace add execution $p leave ::lumen::refresh_bag_list
     msg -INFO "Lumen: bag dots follow SDB's shot save"

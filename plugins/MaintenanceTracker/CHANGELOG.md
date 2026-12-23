@@ -4,6 +4,172 @@ Entries follow the CLAUDE.md doc cap (~15 lines each; entries that added or
 changed a write capability keep their full write-path description). The long
 pre-trim entries survive in the Desktop archive snapshot of each version.
 
+## v0.33.6 - 2026-10-21 - release prep for PR #371 (a final point-by-point check of John's review) - verify.sh PASS run 1 (16:42)
+
+- `_send_profile` re-checks the machine right before `::save_settings_to_de1`: connected and Idle / SchedIdle, or
+  the send is held (`_send_pending`, a note and one log line) and goes from the state listener once the machine
+  is idle (`_flush_send`, 500 ms after the event). The app's settings file is still saved at once. Before, a
+  group-head press inside the 1 s after the switch decision got the profile upload mid-shot (the core's
+  de1_send_shot_frames has no state guard). The core also sends the loaded profile on every new connection.
+- `_open_ro_db`: read-only only. The plain sqlite handle tried when the -readonly open failed (for any reason)
+  is gone; a failure is logged once, Diagnostics shows it, the shot counts read as unavailable.
+- Stale comments (plugin.tcl SDB order, the v0.27.0 start-up switch-back note), README Safety (Lumen's banner,
+  Start's full refusal list, shots.db fallbacks, the old description quote).
+- Tests: pass_46_offline.tcl 29 PASS (send held / flushed / re-checked, read-only open); pass_38-44 PASS
+  (pass_39's send pin follows the catch).
+
+**Write paths:** unchanged files (MT's settings.tdb; the app's settings.tdb through ::save_settings). The
+profile send can now only be delayed (held until idle), never added; SDB can no longer be opened writable.
+
+## v0.33.5 - 2026-10-21 - copy and doc polish (a review of 0.33.4: no code defects) - TABLET-VERIFIED 15:39 (verify.sh PASS run 1)
+
+- When the user's Switch back now gives up after 10 busy minutes and a deferred automatic reason is about to
+  take over (live run), the note reads "Machine busy. It will try again by itself when the machine is idle."
+  instead of asking for another tap ("try again", not a promise: that retry still passes _auto_switch_block).
+- Docs: CHANGELOG 0.33.4 test count and safety line, README's Start refusal wording, PROJECT_STATE's 0.33.4
+  rules and length. Tests: pass_44_offline.tcl 22 PASS (two NOTE checks; v0.33.4 fails the new one); pass_43
+  31, 42 49, 41 54, 40 43, 39 92, 38 65 PASS. The note's state needs 10 busy minutes: offline-proven only.
+
+**Safety status unchanged:** copy only; no write, machine or profile action added or changed.
+
+## v0.33.4 - 2026-10-21 - last guard gaps (pass 44, a review of 0.33.3) - TABLET-VERIFIED 14:46 (verify.sh PASS run 1)
+
+- `_run_go_stale` keeps the shot-save wait: if `_flow_pending` was set, it is set again after the timers go and
+  the flag-only 20 s `_flow_fallback` is re-armed (a live run giving up inside the window lost the guard).
+- `start_profile_run` refuses while `_flow_pending` ("Wait a few seconds while the app saves the shot, then tap
+  Start."; Start on another cleaning tracker used to switch and send during the save) and while the plugin is
+  disabled (a disabled MT's Steps shows Start over a pending run; the tap used to reload and re-arm). Both come
+  before any switch.
+- A Switch back now that replaces a pending automatic retry keeps its reason as `_run_deferred`. Note (since
+  0.33.3): a deferred reason can start a fresh automatic retry chain after the user's chain gives up, still only
+  inside a live run and behind `_auto_switch_block`.
+- Tests: pass_44_offline.tcl 20 PASS (v0.33.3 fails 8); pass_43 31 (its two STUCK pins now check "never without
+  a clearer"), 42 49, 41 54, 40 43, 39 92, 38 65 PASS. The shot-save wait and both new Start refusals are
+  offline-proven only.
+
+**Write paths unchanged** (no write added; two Start refusals added). The one behaviour that can add a machine
+action is the deferral: a Switch back now that replaces an automatic retry keeps its reason, and if the tap
+gives up that reason can start a fresh automatic retry chain (live run only, behind `_auto_switch_block`).
+
+## v0.33.3 - 2026-10-21 - flow-guard fixes (pass 43, a review of 0.33.2) - TABLET-VERIFIED 13:56 (verify.sh PASS run 1; Extensions description in three lines)
+
+- Stuck flag (CLAUDE.md rule): `_cancel_run_timers` now clears `_flow_pending` (and the new `_run_deferred`)
+  with the fallbacks that would have cleared it. In 0.33.2 a new Start or a go-stale inside the 20 s window
+  cancelled `_run_ended_fallback`; when no after_flow_complete followed, every later switch, taps included,
+  waited until the next Espresso.
+- The guard covers stale entries: any Espresso exit with run_restore present and the cleaning profile loaded
+  sets `_flow_pending`; a stale entry gets a flag-only 20 s fallback (`_flow_fallback`), no automatic switch.
+- An automatic reason ignored for a pending `cancel` chain is kept (`_run_deferred`) and judged when that chain
+  ends without switching (refused / gave_up) while the run is live.
+- Disabled: `_run_state_for` / `_run_status_role` read run_status (no chip, Steps shows Start); run_status
+  blanks outcome / reason / at too. Steps: "when the machine is idle" only with a retry pending. Orphan chip
+  suffix after a full stop. Description "(it tries to switch back after)" (154 chars).
+- Tests: pass_43_offline.tcl 31 PASS (v0.33.2 fails on the stuck-flag cases); pass_42 49 (version and
+  description pins updated), 41 54, 40 43, 39 92, 38 65 PASS. The flow-complete wait is offline-proven only.
+
+**Write paths unchanged** from 0.33.2 (no write or machine action added; the automatic switch-back can now
+only be delayed, never forced, and a user tap can no longer be blocked by a stuck flag).
+
+## v0.33.2 - 2026-10-21 - review fixes for the cleaning run (pass 42, two independent reviews of 0.32.0-0.33.1) - TABLET-VERIFIED 02:15 (verify.sh PASS run 1; Extensions description in three lines)
+
+- No switch before the shot is saved: `_flow_pending` is set when a started run's Espresso ends and cleared by
+  after_flow_complete or the 20 s fallback (`_run_ended_fallback`); meanwhile every reason, Switch back now
+  included, waits like a busy machine. (Before, a tap at Idle right after the pour could switch before the core
+  saved the shot file and MT auto-recorded, both reading the profile.) An automatic call never replaces a
+  pending `cancel` retry chain (`_run_retry_reason`).
+- Stale entries: `_reap_stale_run` (state listener + list / Detail / Steps show hooks, never run_status) drops a
+  non-live run_restore once its cleaning profile is no longer loaded, so loading it again by hand shows no run.
+- run_status: + outcome (switched | skipped | refused | dropped | gave_up), reason, at; back_at only while the
+  timeout is pending and in the future (the busy wait after it reads "when the machine is idle", Steps too);
+  state none when the plugin is disabled; `_run_pending` / `_loaded_profile` without catch (Lumen's 200 ms poll).
+- Detail's stale line says why; the chip's tap rect is btn_h (60 ref) tall; a deleted / unlinked run tracker's
+  chip ends "Tap to switch back now." and its tap calls cancel_profile_run. sdb_path: SDB's db_path, then the
+  homedir candidates, then [data_directory]. Description: "(it switches back when safe)" (151 chars, 3 lines).
+- Tests: pass_42_offline.tcl 49 PASS (v0.33.1 fails 5); pass_41 54, pass_40 43, pass_39 92, pass_38 65 PASS (old
+  pins on the changed order / keys / texts updated). The new switch-back logic is offline-proven only: no
+  group-head run on the tablet yet. (0.33.3 fixes a stuck-flag case in it.)
+
+**Write paths (automatic profile write tightened, none added):** MT's own settings.tdb via plugins save_settings
+as before; a reaped stale entry clears `run_restore` there (no machine action). App profile, one path
+`_switch_profile` (select_profile, then ::save_settings + ::save_settings_to_de1): Start (tap), Switch back now
+(tap; also the list chip when the run's tracker is gone, and Lumen's banner) and the automatic switch-back, now
+also never before the run's after_flow_complete or the 20 s fallback. Start Clean / Open Descale unchanged.
+
+## v0.33.1 - 2026-10-21 - reads through the core's data root (pass 41, data_directory point of John Buckman's review of de1app PR #371) - TABLET-VERIFIED 00:54 (verify.sh PASS run 1)
+
+- `_data_root` (the review's helper, verbatim: `data_directory`, else `homedir`, else the plugin folder's
+  grandparent) and `_profiles_dir` (`[_data_root]/profiles`; "" with neither core proc, offline only).
+  `_profile_file_exists` (gates every `select_profile`) and `_profile_bev` (auto-record's beverage type) use
+  it, so MT checks the file the core's `select_profile` loads on both cores (upstream vars.tcl:3100, 1.46.1
+  vars.tcl:2940). The link refusal's log line names the full path.
+- `sdb_path`: `::plugins::SDB::db_path` when the proc AND `settings(db_path)` exist (precondition checks; a
+  throw is caught, logged once as -WARN, and falls back), then `[data_directory]/plugins/SDB/shots.db`, then
+  the v0.33.0 candidates. `sdb_source` names the one used; Diagnostics puts it in the "Database file" label,
+  the value stays the bare path. Upstream SDB still builds db_path from `[homedir]`; MT follows SDB.
+- No file moves, no migration (settings.tdb is the core's; on Android data_directory == homedir).
+- Tests: pass_41_offline.tcl 53 PASS (scratch tree under TEMP); pass_40 (version check now ">= 0.33.0") 43,
+  pass_39 92, pass_38 65 PASS. Tablet (1.46.1, no data_directory): Diagnostics path and counts identical to
+  v0.33.0, source "SDB db_path"; Backflush - Water (shots, no auto_src) still AUTO-RECORD, so its profile file
+  was read through `_profiles_dir`. A real Start was not run (it loads a cleaning profile; owner's call).
+
+**Safety status unchanged:** no new write and no new machine or profile action; only where two reads look
+changed. Writes and machine actions exactly as v0.32.0 (below).
+
+## v0.33.0 - 2026-10-21 - the cleaning run, visible (pass 40, J3 of John Buckman's review of de1app PR #371) - TABLET-VERIFIED 00:37 (verify.sh PASS run 1; armed + stale chip and Detail line seen, dark theme)
+
+- Tracker list: while a cleaning-profile run is armed, running or stale, the subtitle slot is a status chip
+  (card face, col_ok text and outline; col_amber once stale), one line: "<clean> loaded . <prev> comes back
+  after the run, or at <time>" / "<clean> running . <prev> comes back when it finishes" / "<clean> is still
+  loaded . <prev> did not come back. Tap to see why." Its tap (`_tap_art` press tone) opens the run's tracker
+  page through open_detail, the card tap's path: Steps' Back unwinds to Detail, so Steps is not opened from
+  the list. Chip 58..86 ref, btn_h + lg in from each edge (clear of the theme button), text cut to ~1030
+  physical px (worst case, two 32-character titles, ~987 px in the tablet font).
+- Detail of the run's tracker: confirm_msg shows the same line (after the hide-cap note and the 4 s note).
+- Public `run_status`: dict state (none / armed / running / stale, from the live loaded profile), item,
+  clean_fn / clean_title, prev_fn / prev_title, back_at (epoch, armed only), skip_why (stale only). One
+  `_run_status_text`; the list joins the action pages refreshed on a run change. No toasts.
+- Tests: pass_40_offline.tcl 43 PASS (v0.32.0 fails / stops); pass_39 (version check now ">= 0.32.0") 92 and
+  pass_38 65 PASS.
+
+**Safety status unchanged:** display only; no new write and no new machine or profile action. Writes and
+machine actions exactly as v0.32.0 (below).
+
+## v0.32.0 - 2026-10-21 - machine actions safe and honest (pass 39, John Buckman's review of de1app PR #371) - TABLET-VERIFIED 00:17 (verify.sh PASS run 1; Extensions description checked: three lines)
+
+- Nothing at start-up: the `after 20000` switch-back in main and its proc are gone. A switch-back left in
+  `run_restore` by an earlier session (crash, force-stop, restored backup) never switches by itself: it reads
+  "stale" and Steps shows "<cleaning> is still loaded from before the app restarted. Tap Switch back now for
+  <yours>." (amber callout, the existing button).
+- Automatic switch-backs (run-complete 5 s, run-ended 20 s, 10 min timeout) need `run_live` (memory only: set by
+  this session's Start, cleared with the run) and `_auto_switch_block`: connected, Idle or SchedIdle, no unsaved
+  profile edits (`::settings(profile_has_changed)`), `plugin_enabled MaintenanceTracker`. Busy: 5 s retries,
+  10 min cap. Asleep, disconnected, unsaved edits, disabled or busy past the cap: no switch, a -NOTICE log line,
+  `run_live` and `run_started` back to 0 (Lumen's banner stops saying "comes back after the run"), entry kept,
+  Steps says why. `_run_on_state` gates only the run start and the scheduling; its other-profile clear still
+  forgets stale entries. A new `_restore_profile` call cancels a running retry chain (no second chain).
+- Switch back now (the user's tap, also Lumen's banner): DrinkMenu's busy rule as before, now refused over
+  unsaved edits with a note. Start refuses disconnected and asleep ("The machine is asleep. Wake it, then tap
+  Start.", owner decision 2026-10-20); Start Clean refuses asleep too. SchedIdle rests like Idle everywhere.
+- Steps takes the run state from the LIVE loaded profile (`_run_state`): once the cleaning profile is no longer
+  loaded the run reads none and Start is back. Inside a core Settings session (Extensions' Settings link leaves
+  `::nextpage(machine:off)` on our page) where the loaded profile differs from `::settings_backup`'s, the sub line
+  reads "Leave Settings with Ok to keep this profile" in amber. Tablet test 2026-10-20 (Insight, stable 1.46.1):
+  Cancel did NOT revert the switch there, because its button passes "Cancel" and the proc tests "cancel";
+  upstream de1app 2100dca81 (2026-06-18) fixed that, so upstream Cancel restores the backup and resends it.
+- `_switch_profile`'s after-script is `_send_profile`: qualified `::save_settings` + `::save_settings_to_de1`,
+  checked to exist, logged. The unused public load-linked-profile proc is removed. Description (147 chars, three
+  lines on Extensions: PIL-predicted with the tablet font, then confirmed on a tablet screenshot 2026-10-21) and the plugin.tcl / README safety lists rewritten.
+- Tests: pass_39_offline.tcl 92 PASS (v0.31.1 fails / stops at 14); pass_38_offline.tcl PASS.
+
+**Write paths (changed automatic write):** MT's own settings.tdb via `plugins save_settings` as before
+(`run_restore` saved at Start, cleared when a run is switched back, dropped or cleared by an other-profile
+Espresso; a stale skip changes no file). App profile, one path `_switch_profile`: `::select_profile <fn>`, then
+1 s later `::save_settings` (the app's settings.tdb) + `::save_settings_to_de1` (to the machine). Callers: Start
+(tap), Switch back now (tap), and the automatic switch-back, which now runs only inside this session's live run
+and only connected + Idle/SchedIdle + no unsaved edits + enabled; none at start-up. Start Clean = the core's
+`start_cleaning` on a second tap (connected, awake, not busy). Open Descale only opens the app's page. SDB
+read-only, profile files read-only, no history/ access, `::settings_backup` only read.
+
 ## v0.31.1 - 2026-10-02 - one voice in the words (design review F23 + review fixes, pass 38, copy; no save at start-up) - TABLET-VERIFIED 18:05 (verify.sh PASS run 1; list + Diagnostics checked)
 
 - Sentence case: New tracker, Edit tracker, Delete tracker / Yes, delete tracker, Hide tracker, Undo last record,

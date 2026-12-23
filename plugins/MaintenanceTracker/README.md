@@ -1,11 +1,11 @@
 # Maintenance Tracker
 
 **Backflush, descale, gaskets, burrs, water filter, bottle level. Counted from your shots, recorded with one tap.**
-Version 0.31.1 · a plugin for the Decent DE1app · by Blastize
+Version 0.33.6 · a plugin for the Decent DE1app · by Blastize
 
 ![The tracker list: every item with its counter and a green, amber or red bar](docs/trackers.png)
 
-**Everything on one page.** Each tracker shows shots or days since it was last done and a bar that goes amber, then red. Backflush and descale record themselves when the machine runs a real clean or descale cycle.
+**Everything on one page.** Each tracker shows shots or days since it was last done and a bar that goes amber, then red. Backflush and descale record themselves when the machine runs a real clean or descale cycle. While a cleaning profile is loaded by Start, the line under the title says so and when your profile comes back.
 
 ![Tracker detail: a status card with the wear bar, the record history beside the linked cleaning profile and a green Start button](docs/detail.png)
 
@@ -13,7 +13,7 @@ Version 0.31.1 · a plugin for the Decent DE1app · by Blastize
 
 ![Steps: six numbered instructions for a Cafiza backflush, with Mark done and a green Start button](docs/steps.png)
 
-**Steps.** Numbered instructions for the job and one green button to do it. Edit steps (top right) lets you reword, add, remove and reorder them. For a cleaning profile, Start loads it, tells you to press the espresso button on the group head, and puts your espresso profile back when the run is done. Descale and Clean links open the app's own actions; anything else is marked done.
+**Steps.** Numbered instructions for the job and one green button to do it. Edit steps (top right) lets you reword, add, remove and reorder them. For a cleaning profile, Start loads it on the machine, tells you to press the espresso button on the group head, and puts your espresso profile back when the run is done. If it can't do that safely (the machine is asleep, the app restarted, the profile has unsaved edits), it leaves a **Switch back now** button instead. Descale and Clean links open the app's own actions; anything else is marked done.
 
 ![Edit steps: numbered steps with Up, Down and Remove, and Cancel, Reset to default, Add step and a green Save](docs/step_editor.png)
 
@@ -39,7 +39,16 @@ Copy the folder to `de1plus/plugins/MaintenanceTracker/`, restart the app, enabl
 
 ## Safety
 
-Counters come from read-only queries of the shot database; it is never written. The only file the plugin writes is its own settings file. Load profile uses the app's own profile call and never starts a flow. The one thing that can start the machine is a tracker linked to the app's Clean action, and only on a second, confirming tap.
+What it can do to your machine. Everything starts with a tap on one of its own pages (or, with the Lumen skin, its cleaning banner); nothing happens when the app starts.
+
+- **Start** (a tracker linked to a cleaning profile): refused unless the machine is connected, awake and idle, your profile has no unsaved edits, no cleaning shot is still being saved and the plugin is enabled. It remembers your profile, loads the cleaning profile with the app's own `select_profile`, then saves the app's settings and sends the profile to the machine (the save and send the Settings page's Ok makes; the send waits until the machine is idle). You start the run with the group head's espresso button; the plugin never starts a shot.
+- **Switching back**: your profile comes back the same way 5 s after the cleaning run, 20 s after it if it never poured, or 10 min after Start if no run began. Only for a run started in the same app session, and only while the machine is connected and idle, the cleaning profile is still loaded with no unsaved edits, and the plugin is enabled. Mid-shot it waits (up to 10 min). Asleep, disconnected or unsaved edits: it does not switch, and Steps shows **Switch back now**. After an app restart it never switches by itself.
+- **Start Clean** (a tracker linked to the app's clean cycle): the app's own `start_cleaning`, on a second tap within 8 s, refused unless the machine is connected, awake and idle.
+- **Open Descale**: opens the app's own descale page; you press its Descale now.
+
+Files: counters come from read-only queries of the shot database, opened read-only, at the path the SDB plugin itself reports (else the app folder's plugins/SDB, then the data folder's). The plugin writes its own settings file; a profile switch also saves the app's settings file through the app, as above. Profile files are only read, from the app's data folder (`data_directory` on newer app versions, the app folder on 1.46.1), shot history files are never touched, no network.
+
+On stock skins the plugin's pages open inside the app's Settings. Leave Settings with **Ok** to keep a profile switched there: the app's **Cancel** can put the previous profile back, and Steps reminds you.
 
 <details>
 <summary><b>Full reference and version notes</b></summary>
@@ -54,7 +63,7 @@ measured from the machine's own dispense reports) — plus your own
 **custom trackers** (a second grinder, a water tank clean, anything)
 with their own name, unit and threshold.
 
-Author: **Blastize** · Current version: **0.31.1** (one voice in the words)
+Author: **Blastize** · Current version: **0.33.6** (release prep)
 
 ## What it will do (target design)
 
@@ -68,8 +77,65 @@ Author: **Blastize** · Current version: **0.31.1** (one voice in the words)
 - A small public API (`status_summary`, `open_page`) lets the Lumen skin
   show a notification dot near a maintenance icon.
 
-## What it does right now (v0.31.1 — one voice in the words)
+## What it does right now (v0.33.6 — release prep)
 
+- **Release prep** (v0.33.6): a switched profile goes to the machine only
+  while it is connected and idle (it waits otherwise, never mid-shot), and
+  the shot database is only ever opened read-only.
+- **Copy and doc polish** (v0.33.5): if your Switch back now gives up after
+  10 busy minutes while an automatic switch-back is waiting, the note now
+  says it will try again by itself instead of asking you to tap again.
+- **The last guard gaps** (v0.33.4): Start is refused with a note ("wait a
+  few seconds") while the app is still saving a cleaning shot, and while the
+  plugin is disabled. A run that gives up its automatic switch-back during
+  that save keeps the wait. If your Switch back now replaces an automatic
+  retry and doesn't switch, the automatic one is tried again afterwards.
+- **The shot-save wait, fixed** (v0.33.3): the few-second wait for the app
+  to save the cleaning shot can no longer get stuck (tapping Start again
+  right after a run used to leave Switch back now waiting); it also covers
+  a cleaning profile left from an earlier session that you run from the
+  group head. An automatic switch-back that waited for your own Switch
+  back now still happens if that tap doesn't switch. The status bar and
+  Steps show nothing while the plugin is disabled, and the Extensions
+  text now says it "tries to switch back after".
+- **Review fixes for the cleaning run** (v0.33.2): your profile never comes
+  back before the app has saved the cleaning shot (Switch back now right
+  after the run waits a few seconds); an automatic switch-back never
+  overrides your own Switch back now; a cleaning profile left from an
+  earlier run is forgotten once you load another profile, so it can't
+  reappear later; the tracker page says why a profile didn't come back;
+  the list's status bar is easier to tap, and switches back itself if the
+  tracker was deleted or unlinked; the Extensions text said "switches
+  back when safe" (since 0.33.3: "tries to switch back after"). The
+  shot database is looked for in the app's home folder before its data
+  folder, where SDB keeps it. Skins get the last
+  outcome (switched, skipped, refused ...) from `run_status`.
+- **Reads through the app's data folder** (v0.33.1): the profile-file
+  check before Start or a link, and the profile type behind auto-record,
+  look in `[data_directory]/profiles` when the app has `data_directory`
+  (newer de1app builds) and in `[homedir]/profiles` otherwise (1.46.1),
+  the same folder the app's `select_profile` loads from. The shot
+  database path comes from the SDB plugin's own `db_path` first, then
+  the old locations, then (since v0.33.2, last) `[data_directory]/plugins/SDB/shots.db`;
+  Diagnostics names which one it used. Nothing moves, nothing new is
+  written; on Android both folders are the same today.
+- **The cleaning run, visible** (v0.33.0): while a tracker's Start has a
+  cleaning profile loaded, the line under the tracker list's title turns
+  into a green-edged bar that says which profile is loaded and when yours
+  comes back (amber, with "Tap to see why", if it did not come back). Tapping it
+  opens that tracker's page, which shows the same line; its Start leads
+  to Switch back now. Skins can read the same state through the plugin's
+  `run_status`.
+- **Machine actions safe and honest** (v0.32.0): nothing touches your profile
+  or the machine when the app starts (it used to switch a pending profile
+  back 20 s after start). Your espresso profile comes back by itself only
+  after a run you started in the same app session, and only while the
+  machine is connected and idle with no unsaved profile edits; otherwise
+  Steps says why and keeps **Switch back now**. Start and Start Clean are
+  refused while the machine is asleep or not connected. Inside the app's
+  Settings, Steps reminds you to leave with **Ok** so the switch is kept.
+  The plugin's description in Extensions now says what it can do to the
+  machine.
 - **One voice in the words** (v0.31.1): titles and buttons read in sentence
   case like the other plugins (New tracker, Edit tracker, Hide tracker,
   Undo last record, Yes, delete last record, Yes, remove this record,
@@ -131,7 +197,8 @@ Author: **Blastize** · Current version: **0.31.1** (one voice in the words)
   group head controller only the group head can start espresso). Your
   profile comes back by itself a few seconds after the run, when you tap
   **Switch back now**, 10 minutes after Start if the run never began, or
-  at the next app start. It never switches while the machine is busy, and
+  at the next app start (never since v0.32.0: after a restart it waits
+  for your tap). It never switches while the machine is busy, and
   if you picked another profile in the meantime, that one stays. Start
   refuses when your current profile has unsaved changes.
 - **Step-by-step instructions** (v0.26.0): every tracker's Detail page has a
@@ -177,7 +244,7 @@ Author: **Blastize** · Current version: **0.31.1** (one voice in the words)
     Clean** with a red reminder (blind basket and cleaning tablet in)
     for 8 seconds; the second tap starts the machine's clean cycle
     through the app's own call. It is refused unless the machine is
-    connected and idle or asleep, and any page change, undo or unlink
+    connected and idle (or asleep, until v0.32.0), and any page change, undo or unlink
     cancels the question.
   - The completed cycle still auto-records on trackers set to record
     Clean or Descale cycles, as before.
@@ -348,7 +415,9 @@ Author: **Blastize** · Current version: **0.31.1** (one voice in the words)
   and restarts its counter, Cancel changes nothing. **Burr install** has
   its own confirmation page with a "shots already on these burrs" offset
   entered via −100/−10/+10/+100 stepper buttons (no on-screen keyboard).
-- A **Diagnostics** page shows everything detected: database path, open
+- A **Diagnostics** page shows everything detected: database path (and,
+  since v0.33.1, its source: `SDB db_path`, `data_directory`,
+  `plugin_directory`, `homedir` or `not found`), open
   status, detected table and columns, raw/counted/excluded row counts,
   whether the cleaning filter is active, and the exclusion keyword lists.
   Back returns to the settings page.
@@ -380,10 +449,12 @@ Author: **Blastize** · Current version: **0.31.1** (one voice in the words)
   `PRAGMA table_info`). It never reuses or blocks the app's own handle.
 - **History files (`history/`, `history_v2/`) are never touched by this
   plugin, in this or any future version.**
-- No popups, no automatic UI. Two silent listeners: `after_flow_complete`
-  (marks the counter cache stale; a finished cleaning-profile run
-  auto-records) and `on_major_state_change` (a real clean or descale
-  cycle auto-records; the water meter adds each finished flow).
+- No popups. Two silent listeners: `after_flow_complete` (marks the
+  counter cache stale; a finished cleaning-profile run auto-records;
+  schedules the switch-back of a live run) and `on_major_state_change`
+  (a real clean or descale cycle auto-records; the water meter adds
+  each finished flow; a live run's start and end). Nothing runs at
+  start-up (v0.32.0 removed the 20 s switch-back after app start).
 - The only file of ours written is
   `plugins/MaintenanceTracker/settings.tdb`, via `plugins save_settings`,
   never at start-up (v0.31.1). It is saved after a tap (**Confirm** on a
@@ -392,21 +463,65 @@ Author: **Blastize** · Current version: **0.31.1** (one voice in the words)
   **Start** on a profile-linked tracker, which remembers the profile to
   bring back, and **Switch back now**; the removals below) and by itself
   (one auto record per real cycle or cleaning-profile run, off with
-  `auto_record`; the water meter; clearing a finished switch-back).
+  `auto_record`; the water meter; clearing a finished or dropped
+  switch-back).
 - Removing data always takes two taps: **Undo last record**
   then **Yes, delete last record** (the newest record); a history row
   then **Yes, remove this record** (any other record, kept in
   `last_removed_event`); **Delete tracker** then **Yes, delete tracker**
   (custom trackers only, kept in `last_deleted_custom`). No bulk delete
   or reset anywhere.
-- App-facing actions: **Start** on a profile-linked tracker loads the
-  cleaning profile through the core's `select_profile` (then the core's
-  `save_settings` + `save_settings_to_de1`) and switches back the same
-  way; **Open Descale** shows the app's own descale page (`show_settings
-  descale_prepare`, never `start_decaling`); **Start Clean** is the
-  **only machine cycle this plugin can start**: the core's
-  `start_cleaning` on the second tap within 8 seconds, refused unless
-  connected and idle or asleep. Profile files are only read.
+- App- and machine-facing actions (v0.32.0), each with its trigger and
+  guards. All profile changes go through one path, `_switch_profile`:
+  profile file check, the core's `select_profile`, then 1 s later the
+  core's `::save_settings` (the app's own settings.tdb) and
+  `::save_settings_to_de1` (the profile goes to the machine).
+  - **Start** (tap, Steps of a profile-linked tracker; v0.33.4: also
+    refused while a cleaning shot is being saved or the plugin is
+    disabled): refused unless
+    connected, awake (not Sleep / GoingToSleep), not busy, the
+    profile file exists and the loaded profile has no unsaved edits.
+    Saves `run_restore` (profile to bring back), switches, arms a 10 min
+    timeout. MT never starts a shot: the user presses the group head.
+  - **Automatic switch-back**: 5 s after the run's flow completes, 20 s
+    after Espresso ends without a pour, or at the 10 min timeout if no
+    run began. Only inside a run started in this app session (memory
+    only), only when the cleaning profile is still loaded, and only
+    when `_auto_switch_block` passes: connected, Idle or SchedIdle, no
+    unsaved profile edits, plugin enabled. Busy: retried every 5 s for
+    up to 10 min. Asleep, disconnected, unsaved edits, disabled or busy
+    past 10 min: no switch, logged, the run turns stale and Steps keeps
+    **Switch back now**. After an app restart nothing switches by
+    itself, and (v0.33.2) a stale entry is dropped once its cleaning
+    profile is no longer loaded.
+  - **Switch back now** (tap; also Lumen's cleaning banner, and the
+    list's status chip when the run's tracker was deleted or unlinked):
+    the same switch, refused while busy (retries) or over unsaved edits;
+    allowed while asleep or disconnected, like the app's profile list.
+    v0.33.2: an automatic timer never replaces its retry.
+  - v0.33.2: no switch at all, tap or timer, between the end of the
+    run's Espresso and its after_flow_complete (or the 20 s fallback),
+    while the app saves the shot and MT auto-records (v0.33.3: also
+    after an Espresso on a stale entry's cleaning profile; the wait is
+    cleared whenever its timers are, so it can never stick).
+  - **Start Clean** (tap twice within 8 s, clean-linked tracker): the
+    core's `start_cleaning`, refused unless connected, awake and not
+    busy. The **only machine cycle this plugin can start**.
+  - **Open Descale** (tap): the app's own descale page (`show_settings
+    descale_prepare`), never `start_decaling`.
+  - v0.33.0: the run's state is shown by the list's status chip (a tap
+    opens the run's tracker page; since v0.33.2, when that tracker was
+    deleted or unlinked, the tap is a Switch back now) and that page's
+    message line; `run_status` hands it to skins as a dict (v0.33.2:
+    plus the last outcome, reason and time; v0.33.3: nothing at all
+    while disabled).
+  - Inside a core Settings session (stock skins: Settings, Extensions,
+    the plugin's Settings), Steps reads "Leave Settings with Ok to keep
+    this profile" whenever the loaded profile differs from the one
+    Settings backed up: upstream's Cancel restores that backup and sends
+    it to the machine. `::settings_backup` is only read.
+  Profile files are only read, from `[data_directory]/profiles` where the
+  app has it, else `[homedir]/profiles` (v0.33.1).
 
 ## Install
 

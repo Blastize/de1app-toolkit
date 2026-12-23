@@ -1,6 +1,137 @@
 #
 # Maintenance Tracker -- DE1app plugin manifest
 #
+# What this plugin can do to the machine and the app (v0.32.0, with the
+# v0.33.2-v0.33.3 switch-back guards; v0.33.0 only shows the run's state on more
+# pages, v0.33.1 only changes where files are read from). Every
+# action needs a tap on one of its own pages except the switch-back,
+# which only follows a Start tapped in the same app session:
+#
+# 1. Start (Steps page of a tracker linked to a cleaning profile).
+#    Refused unless the machine is connected, awake, not busy and the
+#    loaded profile has no unsaved edits; also refused while the plugin
+#    is disabled or a cleaning shot is still being saved (v0.33.4). Remembers the loaded profile,
+#    loads the cleaning profile with the core's select_profile, then 1 s
+#    later calls the core's ::save_settings (the app's settings.tdb) and
+#    ::save_settings_to_de1 (the profile goes to the machine) -- the save
+#    and send calls the core Settings page's Ok makes. v0.33.6: the send
+#    is re-checked then and held until the machine is connected and
+#    Idle (never mid-shot); the core also sends on every new
+#    connection. The user starts the run with the group head's
+#    espresso button; MT never starts a shot.
+# 2. Switch-back (the same three calls, back to the remembered profile):
+#    automatically 5 s after the cleaning run's flow completes, 20 s
+#    after Espresso ends if it never poured, or 10 min after Start if no
+#    run began -- only inside a run started in this app session, and only
+#    while the machine is connected and Idle, the cleaning profile is
+#    still loaded with no unsaved edits, and the plugin is enabled. Busy:
+#    retried every 5 s for up to 10 min. Asleep, disconnected, unsaved
+#    edits or still busy: no switch, logged, and Steps keeps a "Switch
+#    back now" button. Switch back now (a tap on Steps, on the list's
+#    status chip when the run's tracker is gone, or Lumen's banner):
+#    retries while busy, refused over unsaved edits; an automatic timer
+#    never replaces its retry (v0.33.2) and is run after it if that tap
+#    does not switch (v0.33.3). No switch at all, tap or timer, between
+#    the end of an Espresso on the cleaning profile and its
+#    after_flow_complete (or 20 s), while the core saves the shot and MT
+#    auto-records (v0.33.2 for this session's run, v0.33.3 for a stale
+#    entry too). After an app restart nothing switches on its own;
+#    nothing runs at app start at all; a stale entry is dropped when MT
+#    sees its cleaning profile is no longer loaded (a machine state change
+#    or one of MT's pages, v0.33.2).
+# 3. Start Clean (tracker linked to the app's clean cycle): the first tap
+#    arms for 8 s, the second calls the core's start_cleaning; refused
+#    unless connected, awake and not busy.
+# 4. Open Descale (tracker linked to the app's descale cycle): opens the
+#    app's own "Prepare to descale" page (show_settings descale_prepare);
+#    the user presses the app's "Descale now". MT never calls
+#    start_decaling.
+#
+# Files: MT writes only its own settings.tdb, through the core's
+# `plugins save_settings` (explicit taps, auto-records of finished
+# clean/descale cycles and cleaning-profile runs, the water meter, the
+# pending switch-back). Plus, through items 1-2, the core's own
+# save_settings. SDB's shots.db (at SDB's own db_path, else the homedir
+# candidates, then [data_directory]) is opened with a -readonly sqlite
+# handle only (v0.33.6: no writable fallback) and
+# only read: SELECT COUNT plus sqlite_master / PRAGMA table_info; profile
+# files are only read, from
+# [data_directory]/profiles ([homedir] on older cores); no history/ or
+# history_v2/ access, no exec, no network, no popups. Listeners:
+# after_flow_complete and on_major_state_change (silent: auto-record,
+# water meter, the switch-back above).
+#
+# v0.33.6 (release prep for PR #371): the profile send re-checks the
+# machine right before it goes and waits for it to be connected and
+# Idle (a group-head press inside the 1 s used to get an upload
+# mid-shot); SDB opens read-only only (the plain, writable fallback
+# handle is gone; a failure reads as no counts). Stale comments fixed.
+#
+# v0.33.5 (polish, a review of 0.33.4 found no code defects): when the
+# user's Switch back now gives up and a deferred automatic retry takes
+# over, the note says it will try again by itself instead of asking for
+# another tap. Copy and docs only.
+#
+# v0.33.4 (pass 44, a review of 0.33.3): a run turning stale while its
+# shot is saved keeps the wait (flag + flag-only fallback); Start is
+# refused while a cleaning shot is being saved and while the plugin is
+# disabled; a Switch back now that replaces an automatic retry keeps
+# that retry's reason as the deferred one. A deferred reason can start
+# a fresh automatic retry after the user's tap gives up (still only in a
+# live run and behind _auto_switch_block). No new write.
+#
+# v0.33.3 (pass 43, a review of 0.33.2): the flow-complete flag is cleared
+# with the timers that would have cleared it (a new Start or a run
+# turning stale inside the 20 s window left it set, so every later switch,
+# taps included, waited: a stuck flag); an Espresso on a stale entry's
+# cleaning profile is guarded too; an automatic reason left to the user's
+# Switch back now runs if that tap does not switch; the chip and Steps
+# honour "none while disabled"; run_status reports nothing at all while
+# disabled; Steps says "when the machine is idle" only while retrying; the
+# orphan chip suffix follows a full stop; the description says "tries".
+#
+# v0.33.2 (pass 42, two independent reviews of 0.32.0-0.33.1): no switch
+# before the run's shot is saved (_flow_pending); an automatic timer never
+# replaces the user's Switch back now retry; a stale entry is dropped
+# when MT sees its cleaning profile is no longer loaded (state change or
+# an MT page), so loading that profile later shows no run;
+# run_status gains outcome / reason / at, gives back_at only while the
+# timeout is pending and in the future, reports none on a disabled
+# plugin, and polls without catch; Detail's stale line says why; the
+# chip's tap area is 60 ref tall and switches back itself when the run's
+# tracker is gone; shots.db tries homedir before [data_directory]; the
+# description no longer promises the return. No new write.
+#
+# v0.33.1 (pass 41, the same review's data_directory point): reads follow
+# the core's data root. Profile-file checks (the file select_profile will
+# load, and a profile's beverage type) use [data_directory]/profiles when
+# the core has data_directory (de1app main since 2026-06), else
+# [homedir]/profiles (stable 1.46.1, the tablet). shots.db: SDB's own
+# ::plugins::SDB::db_path when it and its setting exist, then (order
+# since v0.33.2) the homedir candidates, then
+# [data_directory]/plugins/SDB/shots.db; Diagnostics names the source.
+# No file moves, no migration, no new write.
+#
+# v0.33.0 (pass 40, the same review's J3 point): the run is visible off
+# the Steps page. While a cleaning-profile run is armed, running or
+# stale, the tracker list's subtitle slot becomes a status chip ("<clean>
+# loaded . <prev> comes back after the run, or at <time>"; amber once
+# stale) that opens the run's tracker page, and that page's message slot
+# shows the same line. Public `run_status` returns the run as a dict
+# (state, item, clean_fn / clean_title, prev_fn / prev_title, back_at,
+# skip_why) for skins. Display only: no
+# new write, no new machine action.
+#
+# v0.32.0 (pass 39, John Buckman's review of de1app PR #371): the
+# switch-back 20 s after app start is gone; automatic switch-backs only
+# inside a live run of this session and only when connected + Idle + no
+# unsaved edits + enabled (asleep, disconnected or unsaved = skip, the
+# button stays); Start and Start Clean refused while asleep or
+# disconnected; Steps says "Leave Settings with Ok to keep this profile"
+# inside a core Settings session (upstream's Cancel puts the old profile
+# back); the unused load-linked-profile entry point removed; this
+# description and safety list corrected.
+#
 # v0.31.1 (design review F23 + review fixes): one voice in the words.
 # Titles and buttons in sentence case ("New tracker", "Undo last record",
 # "Yes, delete last record"), the Diagnostics title names the page only
@@ -52,8 +183,9 @@
 # Pass 33 (v0.27.0): Start on a profile-linked tracker remembers the
 # loaded espresso profile, loads the cleaning profile and asks for the
 # group head's espresso button; the espresso profile comes back after the
-# run, on Switch back now, after 10 min unused, or at the next app start.
-# New automatic write: the switch-back's select_profile + save + send.
+# run, on Switch back now, after 10 min unused, or at the next app start
+# (that start-up switch-back was removed in v0.32.0; see the list at the
+# top). New automatic write: the switch-back's select_profile + save + send.
 #
 # Pass 32 (v0.26.0): every tracker gets a Steps page -- numbered
 # instructions (built-in templates picked by keywords in its name,
@@ -250,31 +382,17 @@
 # Undo works on auto events exactly as on manual ones. A settings toggle
 # (auto_record) turns the whole feature off.
 #
-# Safety status of this version (v0.13.0):
-# - The water meter adds ONE new automatic write: the plugin's own
-#   settings.tdb is saved when a flow/cycle completes (the same
-#   save_settings path auto-record already uses). Nothing else changed.
-#
-# Safety status (carried forward):
-# - SDB access is READ-ONLY: the plugin opens its own sqlite3 handle with
-#   -readonly true and issues only SELECT COUNT queries. No INSERT, UPDATE,
-#   DELETE, ALTER, DROP, CREATE, VACUUM, or REINDEX anywhere.
-# - NO history/ or history_v2/ access of any kind exists.
-# - NO popups or automatic UI triggers. Two silent event listeners:
-#   after_flow_complete (cache invalidation + cleaning-profile backflush
-#   detection) and on_major_state_change (Clean/Descale cycle detection).
-#   Neither ever draws anything.
-# - Writes remain confined to the plugin's own settings.tdb via the
-#   app's `plugins save_settings`: after an explicit user tap (Confirm /
-#   Confirm Undo / Add Tracker / Yes, Delete Tracker), or when a real
-#   maintenance cycle is auto-detected (one `source auto` event per
-#   completed cycle, visible and undoable on the Detail page, disabled
-#   by the `auto_record` setting).
-# - The ONE destructive capability of this version is deleting a CUSTOM
-#   tracker (user-created data inside settings.tdb only): two-tap
-#   confirm on its Detail page, and the removed dict is escrowed in
-#   settings(last_deleted_custom). Built-in items, SDB and history files
-#   can never be deleted or altered.
+# Safety status: the list at the top of this file is the current one
+# (v0.32.0). It replaces the v0.13.0-era "writes confined to its own
+# settings.tdb / no automatic UI" lines, which stopped being true with
+# the profile actions of v0.22.0-v0.27.0. Still true from then: SDB is
+# opened with its own sqlite3 handle, -readonly true (an sqlite build
+# without that option gets a plain handle), and only SELECT COUNT
+# queries run on it -- no INSERT, UPDATE, DELETE, ALTER, DROP, CREATE,
+# VACUUM or REINDEX anywhere. The one destructive capability is deleting
+# a CUSTOM tracker or one history record inside settings.tdb (two-tap
+# confirm, escrowed); built-ins, SDB and history files are never deleted
+# or altered.
 #
 
 package require Tcl 8.5
@@ -286,9 +404,13 @@ namespace eval ::plugins::MaintenanceTracker {
     variable contact     "n/a"
     # Bare number, no "v" prefix (ShotHistoryEditor v0.6.4 lesson: the
     # startup log message prepends one).
-    variable version     "0.31.1"
+    variable version     "0.33.6"
     variable name        "Maintenance Tracker"
-    variable description "Tracks machine maintenance (backflush, descale, gasket, burrs, water filter, water bottle level, plus your own custom trackers) from user-recorded events and the machine's own dispense reports. Read-only by design; writes only its own settings file."
+    # v0.32.0: says what it can do to the machine (John Buckman, de1app
+    # PR #371); three lines on the core Extensions page (1100 virtual
+    # wide, checked on the tablet). v0.33.3: "tries to" -- the gates can
+    # skip the return and leave a Switch back now tap instead.
+    variable description "Maintenance reminders by days, shots or water. Tap Start to send a cleaning profile to the machine (it tries to switch back after) or run the clean cycle."
 
     # ---- Settings defaults ----
     # Each key is set only if missing, because the plugin framework may have
@@ -359,10 +481,9 @@ proc ::plugins::MaintenanceTracker::main {} {
             set hooked 1
         }
     }
-    # v0.27.0: a switch-back left pending by an app restart comes back
-    # once the profile and the connection have settled.
-    after 20000 ::plugins::MaintenanceTracker::_resume_pending_run
-    catch { msg "MaintenanceTracker: started v$::plugins::MaintenanceTracker::version (v0.31.1: one voice in the words, no save at start-up; SDB read-only)" }
+    # v0.32.0: nothing touches the profile or the machine at start-up (a
+    # switch-back left by an earlier session waits for the user's tap).
+    catch { msg "MaintenanceTracker: started v$::plugins::MaintenanceTracker::version (v0.33.6: profile sent only to an idle machine, SDB read-only handle only; no switch-back at start-up)" }
     return
 }
 

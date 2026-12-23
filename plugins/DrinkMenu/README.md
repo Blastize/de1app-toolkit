@@ -1,19 +1,19 @@
 # Drink Menu
 
 **A visual espresso drink menu on the tablet: every drink drawn as a cup with its layers.**
-Version 1.18.2 · a plugin for the Decent DE1app · by Blastize
+Version 1.19.0 · a plugin for the Decent DE1app · by Blastize
 
 ![The menu: a grid of cups with coloured layers, tabs for hot, cold, milk, favorites and custom](docs/menu.png)
 
-**The menu.** 45 espresso drinks, each drawn as a cup with its ingredient layers and its size. Tabs for hot, cold, milk, no milk, favorites and your own drinks; ml or oz.
+**The menu.** 43 espresso drinks, plus your own, each drawn as a cup with its ingredient layers and its size. Tabs for hot, cold, milk, no milk, favorites and your own drinks; ml or oz.
 
 ![Drink detail: the cup with labelled layers, totals, ratio and method](docs/detail.png)
 
-**Drink detail.** The layers labelled on the cup, the total and ratio, the method steps, one or two shots. Star it, hide it, or send its linked profile to the machine.
+**Drink detail.** The layers labelled on the cup, the total and ratio, the method steps, one or two shots. Star it or hide it.
 
-![The editor: vessel, layers, method, group and linked profile for a custom drink](docs/editor.png)
+![The editor: vessel, layers, method and group for a custom drink](docs/editor.png)
 
-**Custom drinks.** Pick a vessel, add and reorder layers, write the method, choose where it sits in the menu, link a profile.
+**Custom drinks.** Pick a vessel, add and reorder layers, write the method, choose where it sits in the menu.
 
 ![The Favorites tab: only the starred drinks](docs/favorites.png)
 
@@ -33,7 +33,7 @@ Copy the folder to `de1plus/plugins/DrinkMenu/` (including the three `<width>x<h
 
 ## Safety
 
-Writes only its own settings file (unit, favorites, hidden drinks, custom drinks). No shot database or history access. "To machine" loads a profile and sets the hot-water volume through the app's own calls, on one explicit tap, and never starts a flow.
+Drink Menu writes only its own settings file (unit, favorites, hidden drinks, custom drinks). It only shows drinks: it never changes the app's settings or profile and never sends anything to the machine. No shot database or history access.
 
 <details>
 <summary><b>Full reference and version notes</b></summary>
@@ -47,7 +47,55 @@ custom drinks. Presets are read-only for the user. Since v0.11.0 the
 pages carry the design mock's own warm brown look, whatever skin theme
 is active.
 
-Author: **Blastize** - Current version: **1.18.2** (shorter Extensions description)
+Author: **Blastize** - Current version: **1.19.0** (just a menu: To machine removed)
+
+## New in v1.19.0
+
+Drink Menu is a menu again, nothing more. The "To machine" button on a drink's page and the
+editor's "Profile" button are gone: the plugin never changes your profile, your hot water or
+anything else on the machine. Custom drinks you linked to a profile in an older version still
+open and save as before; the link is simply not used. In the editor, Method now takes the whole
+row.
+
+## New in v1.18.8
+
+Nothing you see changes: comments and these notes were brought up to date for the release.
+
+## New in v1.18.7
+
+In the editor, Vessel shows each cup as on the menu again: no hard flat shadow and no
+jagged outline drawn over the smooth one (an old glitch, there since the smooth cups came).
+
+## New in v1.18.6
+
+Small fixes behind the scenes; nothing you see changes. If the tablet ever refused a cup
+outline image, the cup now falls back to its plain drawn outline in full, and when the plugin
+is enabled without a restart the log no longer reports partial card counts.
+
+## New in v1.18.5
+
+A fix for 1.18.4. If you enabled Drink Menu in Extensions without restarting the app,
+the first visit to each page showed empty cards and cups without outlines. Now those
+pages paint everything as they are set up, as before 1.18.4. With the plugin enabled
+when the app starts, the faster start from 1.18.4 stays.
+
+## New in v1.18.4
+
+The app starts faster with Drink Menu enabled. The glass cards and the
+cup outlines used to be painted while the app started, about 2.3 seconds
+and 6 MB on the tablet even if you never opened the menu. Now each page
+paints its own the first time you open it, before it appears: the first
+open of the menu, a drink and the editor each takes a moment longer,
+once per session, and everything looks exactly as before.
+
+## New in v1.18.3
+
+"To machine" now checks a drink's linked profile before it uses it. If the
+profile was deleted or renamed, or the link is not a plain profile name,
+the button says so and nothing changes: no profile, no water, nothing
+saved or sent. Before, a stale link could report "Profile set" while the
+app was left with half-reset profile settings. The Extensions description
+now says what To machine does.
 
 ## New in v1.18.2
 
@@ -72,7 +120,7 @@ Text is the size it was designed to be. On the tablet every title, name,
 amount and button was drawn about 8% small, because the plugin sized its
 fonts from the screen minus Android's bar; they now grow to their intended
 size (captions were already at their floor and stay). The menu's subtitle
-just counts the drinks ("46 espresso drinks") and the bottom bar says
+just counts the drinks ("43 espresso drinks", more with your own) and the bottom bar says
 "Page 1 of 4". Warnings are amber (the editor's status line, a drink over
 its cup's capacity) and an error is red ("Presets failed to load"). The
 vessel picker and the "Exceeds vessel by" message follow your ml/oz
@@ -452,9 +500,10 @@ geometry - nothing about what the plugin *does* changed.
   Favorited** button, the tile star and the star tab all read the same
   list, so toggling from any of them updates the others.
 - **No new write capability.** The star is a new entry point to the
-  favorite toggle the detail page already had; the plugin still writes
-  only its own settings file, through the same single `_persist` proc
-  with the same six callers.
+  favorite toggle the detail page already had; the star saves to the
+  plugin's own settings file, through the same single `_persist` proc
+  with the same six callers. (The plugin's other write, the "To
+  machine" tap added in v1.10.0, is unchanged; see Safety.)
 
 ## New in v0.11.0
 
@@ -752,8 +801,8 @@ defaults to 0 and logs nothing.
 
 ## Safety
 
-- **Settings writes**: the plugin writes only its own
-  `plugins/DrinkMenu/settings.tdb`, and only the keys `unit`,
+- **Its own settings**: the plugin saves its own settings file through
+  `plugins save_settings`, and only the keys `unit`,
   `favorites`, `hidden` and `custom`, through one proc (`_persist`).
   Three single-tap callers (unit toggle, Favorite, Hide/Unhide) and
   three editor callers that run only from a confirmation card (save
@@ -774,7 +823,17 @@ defaults to 0 and logs nothing.
 - **presets.tcl is read-only data**; nothing mutates it at runtime, and
   the user can never edit or overwrite a preset -- editing one always
   creates a custom copy.
-- **No data access outside the plugin folder**: SDB is never opened,
+- **Never the app or the machine** (since v1.19.0): Drink Menu only
+  shows drinks. It never selects a profile, never changes an app
+  setting such as the hot-water volume, never saves the app's settings
+  and never sends anything to the machine. (v1.10.0 to v1.18.8 had a
+  "To machine" button that did; it is removed.) A profile link saved
+  on a custom drink by one of those versions is ignored, and an
+  edit-save carries it unchanged; nothing rewrites it.
+- **Paths**: the plugin builds no data path of its own; its settings
+  go through the app's plugin settings procs. It reads its own
+  `presets.tcl` and `bg.png` files next to `plugin.tcl` and the app's
+  icon font; card images are made in memory. SDB is never opened,
   `history/` and `history_v2/` are never read or written.
 - The Lumen skin is not modified.
 

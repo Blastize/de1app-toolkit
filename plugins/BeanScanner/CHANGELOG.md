@@ -5,6 +5,219 @@ added or changed a write capability keep their full write-path text). The
 long pre-trim entries survive in the "Version archive/BeanScanner Archive"
 snapshot of each version.
 
+## v0.14.0 - 2026-12-23 - Anthropic model list from the API, "Latest Opus" (auto) - verify.sh PASS run 3
+
+Base: v0.13.8 (eac351e). Feature, protocol lane (new network call, new saved settings).
+* The Anthropic models behind Change come from Anthropic's models list (`GET /v1/models`, docs
+  read 2026-12-23), no longer a fixed list: active Claude models that take images, the newest
+  two each of Opus, Sonnet, Haiku and Fable, labelled with the API's display names. Until a
+  first fetch the old three (Opus 5.5, Sonnet 5.5, Haiku 4.5) are offered.
+* New choice "Latest Opus" (`model_anthropic auto`): a scan sends the newest Opus in the cached
+  list (release date, else the version in the id; `claude-opus-5-5` with no list). The
+  "Sending ... to <model>" line and Diagnostics show the resolved id.
+* New installs default to Latest Opus. A saved model is kept as it is, Opus 5.5 included: to
+  switch, tap Change in Settings until the Model row reads Latest Opus.
+* The fetch is asynchronous: settings page (list older than 10 min), camera / Use Latest Photo
+  page (older than a day). A failed or unreadable reply changes nothing. Cached in the plugin's
+  settings (`models_anthropic`, `models_anthropic_at`); no save in preload. OpenAI unchanged.
+* Offline: models_0.14.0_offline.tcl, 96 checks. Tablet: verify.sh PASS; the real fetch gave 8
+  models, newest Opus claude-opus-5-6; Change tapped round the list and back to the saved model
+  (screenshot out/BeanScanner_settings_auto_0.14.0.png). Three runs: 1 PASS, but its screenshot
+  showed "Newest Opus" wrapping, hence "Latest Opus"; 2 FAIL on a check of mine that needed a
+  fresh fetch on every run; 3 PASS with that check corrected. No real scan was run.
+* Safety status: no SDB or history access; the one data write is still DYE's next shot on
+  Accept. New: one network call, the GET to `api.anthropic.com` over the existing bsapi:// path
+  with the key in the x-api-key header, and two keys in the plugin's own settings.
+
+## v0.13.8 - 2026-10-22 - clearer Extensions description (release for de1app PR #374) - verify.sh PASS run 1
+
+Base: v0.13.7 (8982169). Polish, one text change approved by the owner; no behaviour change.
+* The description on the app's Extensions page now reads: "Photograph a bean bag; the photo goes
+  to Anthropic or OpenAI with your own API key, and the details fill DYE's next shot after you
+  confirm. Needs DYE." (it says where the photo goes and whose key pays).
+* Owner hand checks on 0.13.7 (2026-10-22): a real camera scan with the Anthropic key worked and
+  Diagnostics read "Unchanged by the last request: yes"; Use Latest Photo with a real photo
+  worked (photo shown, Send active, review page). OpenAI was not tried.
+* Tablet: verify.sh PASS run 1 (2026-10-22 00:17). Extensions page, Bean Scanner row tapped once:
+  the description wraps to exactly three lines and clears the Settings label (screenshot
+  out/BeanScanner_extensions_0.13.8.png); enabled plugins unchanged; app restarted afterwards
+  so the core's remembered row highlight can't turn a later single tap into a toggle.
+* Safety status: no write added or changed; no code path changed.
+
+## v0.13.7 - 2026-10-21 - release for de1app PR #374: comment and changelog wording only - verify.sh PASS run 1, owner checks owed
+
+Base: v0.13.6 (b4be2d8). Docs-only, no behaviour change (a seventh review found nits only).
+* `_trim_key`'s comment: 0.13.5 trimmed 11 of the 30 characters (not "six"); the ASCII part is
+  space, tab, newline, vertical tab, form feed and carriage return; the 30-character list was
+  read off Tcl 8.6.18, not separately on the tablet's 8.6.10.
+* The 0.13.6 entry below said "fifth review"; it was the sixth.
+* Offline: all four harnesses unchanged and passing. Tablet: verify.sh PASS run 1 (2026-10-21).
+* Safety status: no write added or changed; no code path changed.
+
+## v0.13.6 - 2026-10-21 - full key trim set, README example (review of 0.13.5) - verify.sh PASS run 1, owner checks owed
+
+Base: v0.13.5 (d7fb617). Bugfix, protocol lane; the two low items of a sixth review
+(corrected in 0.13.7: this line first said "fifth").
+* `_trim_key` trims all 30 characters of Tcl 8.6's default string-trim set (TIP 318: space,
+  tab, newline, vertical tab, form feed, carriage return, NUL, NEL, NBSP, U+1680, U+180E,
+  U+2000-U+200B, U+2028/2029, U+202F, U+205F, U+2060, U+3000, BOM), spelled out. 0.13.5 trimmed
+  11 of them, so e.g. a trailing narrow no-break space copied from a web page stayed in the key.
+  Its comment said the default set varies between 8.6 patch levels; TIP 318 fixed it for 8.6
+  (the list was read off 8.6.18).
+* README: the over-redaction example is "Whisk-and-Kettle-Roasters" ("Whisk-and-Kettle" is too
+  short to be blanked).
+* Offline: key/redaction 61 PASS, incl. `_trim_key` == Tcl's default trim for every BMP character
+  (0.13.5 differs on 19); import 56, transport 174. Tablet: verify.sh PASS run 1 (2026-10-21 13:45;
+  Settings still "From file").
+* Safety status: no write added or changed.
+
+## v0.13.5 - 2026-10-21 - two 0.13.4 regressions undone (review of 0.13.4) - verify.sh PASS run 1, owner checks owed
+
+Base: v0.13.4 (24732dd). Bugfix, protocol lane; two reviewers, both reproduced offline.
+* Key file: 0.13.4 read it as raw bytes, so a UTF-8 BOM (Windows Notepad) or a no-break space
+  around the key stayed in it and authentication failed. It is read as UTF-8 text again
+  (`_read_utf8`, still closing its channel on a failed read, still isfile/readable first) and
+  `_trim_key` strips whitespace, NUL, NEL, no-break space, zero-width space and a BOM at both
+  ends, spelled out instead of relying on string trim's default set (it varies across 8.6).
+* Key-shaped pattern back to `sk-[A-Za-z0-9_*.-]{12,}`: 0.13.4's narrower one missed real-shaped
+  Anthropic/OpenAI project keys whose bodies mix '-' and '_'. A hyphenated word such as
+  "Whisk-and-Kettle-Roasters" may be blanked again; that is the accepted trade-off.
+* Offline: key/redaction 57 PASS (0.13.4 fails all 8 new cases), import 56, transport 174.
+  Tablet: verify.sh PASS run 1 (2026-10-21 02:35; Settings still "From file" with the tablet's
+  key file). Safety status: no write added or changed.
+
+## v0.13.4 - 2026-10-21 - key-file read, Send needs the photo attached (review of 0.13.2-0.13.3) - verify.sh PASS run 1, owner checks owed
+
+Base: v0.13.3 (94c59fc). Bugfix, protocol lane; the three low items of a fourth review.
+* `_file_key` opens only a readable plain file and reads through `_read_binary`, so a failed
+  read no longer leaves its channel open (it runs on every Settings show, Diagnostics refresh and
+  `_redact`). A directory in the key file's place is "File empty", with no ERROR line.
+  (Raw-byte read withdrawn in 0.13.5: it kept a BOM / no-break space inside the key.)
+* The import page reads the photo back from its image item (`dui item cget`) before anything
+  else: if it isn't attached, the page says it can't be shown and Send stays disabled.
+  `_import_enable` and `_import_send` require import(shown).
+* Key-shaped pattern: `sk-`, up to three short prefix segments, then a 20+ character run without
+  a hyphen. Real keys and OpenAI's masked echo still go (also after "%3A" or a letter);
+  hyphenated words such as "Whisk-and-Kettle-Roasters" stay. (Withdrawn in 0.13.5: it missed
+  real-shaped keys whose bodies mix '-' and '_'.)
+* Offline: key/redaction 50, import 56, transport 174 PASS; 0.13.3 fails the new cases.
+  Tablet: verify.sh PASS run 1 (2026-10-21 02:08; empty camera folder, so the read-back on the
+  device is the owner's check). Safety status: no write added or changed.
+
+## v0.13.3 - 2026-10-21 - Send only after the photo is on screen (review of 0.13.0-0.13.1) - verify.sh PASS run 1, owner checks owed
+
+Base: v0.13.2 (b1939a2). Bugfix, protocol lane; two reviewers, confirmed offline.
+* The import page enabled Send in the same timer callback that read and decoded the photo, so a
+  tap made during the decode (Send still looked disabled) was delivered to the now-enabled button
+  before the photo was painted: an upload of a photo nobody saw. Now the fill paints the photo,
+  `after 300` enables Send (gen + page guarded), and `_import_send` also requires import(ready).
+* No preview, no Send: a photo that can't be decoded, has changed since load (size or mtime) or is
+  over the limit is never sendable from this page (0.13.0 still offered Send without a preview).
+* A failing scale/copy frees the full-size photo and raises nothing out of the timer callback;
+  `_read_binary` closes its channel on a failed read.
+* `_on_http_done` clears any TLS reason `_tls_cb` registered that http did not consume.
+* Tags: `bsc_import_status`, `bsc_import_cancel` (bsc_ prefix). Not done: hiding Use Latest Photo
+  when the import folder is missing (iOS); the page says "Import folder not found" with Send off.
+* Offline: import test 54 PASS, transport 174 PASS; 0.13.2 fails both (incl. the queued tap).
+  Tablet: verify.sh PASS run 1 (2026-10-21 01:32; empty camera folder, Send disabled as before).
+  Safety status: no write added or changed.
+
+## v0.13.2 - 2026-10-21 - redaction order and pattern, empty key file (review of 0.12.3) - verify.sh PASS run 1, owner checks owed
+
+Base: v0.13.1 (737dd23). Bugfix, protocol lane; an independent review of the 0.12.3 key handling.
+* `_short` now redacts BEFORE it truncates. "API returned HTTP <code>: <body>" cut the body at
+  300 characters first, so a configured key split at that boundary no longer matched the exact
+  map and a fragment could survive.
+* The key-shaped pattern is `sk-` + 12 or more key characters anywhere: no word boundary any
+  more ("%3Ask-..." slipped past `\msk-`), and 12+ keeps "task-1234"/"risk-free" intact.
+* An empty or unreadable key file reads "File empty" in Settings and "missing (<path> is empty
+  or unreadable)" in Diagnostics; it used to read "From file".
+* Wording: the key file is "resolved from the data root, not from [info script]" (on Android the
+  data folder IS the code folder); redaction claims narrowed to what the code covers.
+* Offline: apikey_0.12.3_offline.tcl extended (boundary cut, %3A prefix, empty file); 0.13.1
+  fails it. Tablet: verify.sh PASS run 1 (2026-10-21 01:04).
+* Safety status: no write added or changed.
+
+## v0.13.1 - 2026-10-21 - TLS failures named, TLS 1.2 floor back (review of 0.12.2) - verify.sh PASS run 1, owner checks owed
+
+Base: v0.13.0 (364562c). Bugfix, protocol lane; an independent review of the 0.12.2 transport.
+* `_api_socket`'s tls::import gets `-command _tls_cb` (the bundled mqtt plugin's tls_callback
+  pattern). "verify" returns tls's own verdict unchanged, so the chain check is the same as
+  -require 1 alone. "error" hands the TLS reason to `http::registerError`, the hook http 2.9 has
+  for TclTLS, so a failed handshake reads e.g. "Could not reach the API: certificate verify
+  failed" instead of "failed to use socket". Before, tls raised it as a background error, and the
+  app's bgerror passes those on to Tk's modal error dialog (logging.tcl).
+* TLS 1.2 or newer again (`-ssl2 0 -ssl3 0 -tls1 0 -tls1.1 0`): the floor v0.12.1 set globally
+  with tls::init, which 0.12.2 dropped. A close that fails after a failed import can no longer
+  replace the import's error.
+* Offline: https_0.12.2_offline.tcl extended (171 PASS on http 2.9.1/2.9.8/2.9.9): http's real
+  Connected path names the reason (reflected channel + the callback); 0.13.0 fails it. A real
+  bad certificate was not tried on the tablet. Tablet: verify.sh PASS run 1 (2026-10-21 00:51).
+* Safety status: no write added or changed; certificate checking unchanged.
+
+## v0.13.0 - 2026-10-21 - Use Latest Photo shows the photo before sending (John Buckman's review, de1app PR #374) - verify.sh PASS run 1, owner checks owed
+
+Base: v0.12.3 (5e755bc). Feature (new page), protocol lane (point 5).
+* Use Latest Photo no longer uploads straight away. It opens BeanScanner_import ("Send this
+  photo?"): the newest JPEG in the import folder, with File / Taken / Size / Folder lines and a
+  status line. Send (green) uploads exactly the bytes behind the preview; Cancel uploads nothing.
+* `_newest_import` replaces import_latest and never sends. Load shows the file facts and a
+  "Loading" note; the read and decode follow once the page is on screen (integer subsample into
+  a small photo, the full decode deleted at once). A fill queued for an earlier visit is a no-op
+  (generation counter + `_page_is_current`); hide drops the bytes and the photo.
+* Send refuses while a scan is in flight ("Already working"), so a double tap can't bill twice.
+  No preview possible: "Preview unavailable", still an explicit Send (withdrawn in 0.13.3: no
+  preview, no Send; 0.13.3 also fixes a tap during the decode reaching Send). Missing folder or no JPEG:
+  the reason in the box, Send disabled. Help step 4 and README updated.
+* Decode uses `-format {jpeg -fast}`: in AndroWish's tkimg -fast is a bare flag (a value fails).
+* Offline: import_0.13.0_offline.tcl 48 PASS (v0.12.3 fails it). Tablet: verify.sh PASS run 1;
+  the tablet's /sdcard/DCIM/Camera holds no JPEG, so the run showed the "No JPEG files" state with
+  Send disabled; a real photo's decode and Send are proven offline only (owner check).
+* Safety status: no write added or changed. Upload happens only after an explicit Send on a page
+  that shows the photo.
+
+## v0.12.3 - 2026-10-21 - API key from the data folder, never logged (John Buckman's review, de1app PR #374) - verify.sh PASS run 1, owner scan owed
+
+Base: v0.12.2 (b792e00). Bugfix, protocol lane (point 4; J6 wording).
+* The api_key_<provider>.txt file is read from `_data_dir` = the folder of `plugin_settings_file
+  BeanScanner` (old core: [homedir]/plugins/BeanScanner; upstream: [data_directory]/plugins/
+  BeanScanner), else `_data_root` (copied verbatim from the shared helper) + plugins/BeanScanner.
+  Resolved from the data root, not from [info script]. On Android both give the plugin's own
+  folder (the data folder IS the code folder there), so no migration: the tablet's key file is
+  still found. Read-only: no folder is created. Proven offline on an
+  old-core shim and an upstream shim with data_directory != homedir (code-folder key ignored).
+* `_redact` on set_stage, set_error (log, toast, screen, last_error), last_raw, the http error
+  text, and the whole Diagnostics page: configured keys -> <key>, `sk-...` (incl. OpenAI's masked
+  401 echo) -> sk-<redacted>. Diagnostics shows the key source and path, never the key.
+* Help, API key page, "No API key" error, README and plugin.tcl now name the data folder. The key
+  is still stored in plaintext (README says so).
+* Offline: apikey_0.12.3_offline.tcl 38 PASS (v0.12.2 fails it). Tablet: verify.sh PASS run 1;
+  Diagnostics "API key: file /storage/emulated/0/de1plus/plugins/BeanScanner/api_key_anthropic.txt",
+  settings "From file" (the existing key file); no "sk-ant" on any page or in the log.
+* Safety status: no write added or changed (no file, folder or settings write). Reads: the key
+  file location only.
+
+## v0.12.2 - 2026-10-20 - HTTPS that leaves the app's https alone (John Buckman's review, de1app PR #374) - verify.sh PASS run 1, owner scan owed
+
+Base: v0.12.1 (22dd9a7, the reviewed commit). Security bugfix, protocol lane.
+* Removed: `::http::register https` with only -servername (dropped the app's -require/-cafile
+  while a scan ran), the global `::tls::init ... -servername` (changed TLS options and SNI for every
+  later tls::socket in the app) and `::http::unregister https` after each request.
+* Added: private scheme `bsapi://api.anthropic.com/...` / `bsapi://api.openai.com/...` via
+  `::http::register bsapi 443 _api_socket`. `_api_socket` opens a plain socket, then
+  `::tls::import -require 1 -cafile [homedir]/allcerts.pem -servername <host>`: main.tcl's own check
+  plus SNI (both hosts require it). Same socket + tls::import pattern as the bundled mqtt plugin
+  (create_socket). Only those two hosts; no allcerts.pem = nothing sent. tls 1.6.9 checks the chain,
+  not the host name. Not -autoservername: AndroWish tls 1.6.9 drops every option on that path.
+* ::http::error is read before cleanup. (Corrected in 0.13.1: with the real tls a failed handshake
+  still read "failed to use socket" here; only the stub test named it.) A per-request check logs whether the
+  app's https handler changed during the request; Diagnostics shows it, tls/http versions, the bundle.
+* Offline: https_0.12.2_offline.tcl 150 PASS (http 2.9.1, 2.9.8 AndroWish, 2.9.9); v0.12.1 fails it.
+  Tablet: verify.sh PASS run 1 (2026-10-20, run started 23:51); Diagnostics reads tls 1.6.9, http 2.9.8 (the AndroWish
+  http.tcl the harness ran), allcerts.pem found, app https handler as main.tcl registers it.
+* Safety status: no write behaviour changed, no new write. Network: same two hosts, now certificate-
+  checked; the app's https registration and tls defaults are never touched.
+
 ## v0.12.1 - 2026-10-12 - model names fit one line - TABLET-VERIFIED (verify.sh PASS run 1)
 
 Base: v0.12.0 (verify PASS run 1; its screenshot showed "Claude Opus 5.5" wrapping to two

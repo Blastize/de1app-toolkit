@@ -433,9 +433,9 @@ namespace eval ::plugins::MaintenanceTracker {
     #  Read-only SDB access (Pass 2)
     #
     #  Own handle, opened with -readonly true (ShotHistoryEditor
-    #  _open_ro_db pattern, ShotHistoryEditor.tcl:1260-1281, with
-    #  GrindAdvisor's fallback for sqlite3 builds without -readonly,
-    #  GrindAdvisor.tcl:2227-2236). Opened per refresh, closed right
+    #  _open_ro_db pattern, ShotHistoryEditor.tcl:1260-1281; v0.33.6
+    #  dropped the plain-handle fallback GrindAdvisor uses for sqlite3
+    #  builds without -readonly). Opened per refresh, closed right
     #  after. Only SELECT COUNT statements are ever issued.
     #
     #  Design rule (Pass 0): counts use RAW shot-table rows -- no
@@ -472,14 +472,71 @@ namespace eval ::plugins::MaintenanceTracker {
         return [file dirname $plugin_dir]
     }
 
+    # v0.33.1 (pass 41, John Buckman's data_directory point, PR #371):
+    # copied verbatim from the review's conventions block.
+    # Writable user-data root. de1app main (since e14b7d0, 2026-06-23) has
+    # data_directory; older cores (stable v1.46.1, the tablet) have only homedir.
+    # Both return the same folder on Android/macOS today. No catch, never throws.
+    proc _data_root {} {
+        if {[llength [info commands ::data_directory]]} { return [::data_directory] }
+        if {[llength [info commands ::homedir]]}        { return [::homedir] }
+        variable plugin_dir    ;# headless tests only: <root>/plugins/<Name>
+        return [file dirname [file dirname $plugin_dir]]
+    }
+
+    # v0.33.1: the folder the core's select_profile loads from --
+    # [data_directory]/profiles upstream (vars.tcl:3100), [homedir]/profiles
+    # on 1.46.1 (de1app-core/vars.tcl:2940). "" when the app has neither
+    # (offline harnesses only), which callers treat as "unknown".
+    proc _profiles_dir {} {
+        if {![llength [info commands ::data_directory]] \
+                && ![llength [info commands ::homedir]]} { return "" }
+        return [file join [_data_root] profiles]
+    }
+
+    # v0.33.1 (pass 41): SDB's own db_path first -- it honours a custom
+    # settings(db_path), and upstream SDB still builds it from [homedir]
+    # (SDB.tcl:1424-1425), so MT follows SDB rather than rebuilding the
+    # path. Used only when both the proc and its setting exist: those are
+    # precondition checks, not a catch, so a disabled SDB leaves
+    # $::errorInfo clean (de1_comms.tcl:120 "BLE error info"). Then the
+    # v0.33.0 homedir candidates, then (v0.33.2 order) the data root where
+    # the core has data_directory. sdb_source names the one used
+    # (Diagnostics).
+    variable sdb_source ""
+    variable _sdb_err_logged ""
     proc sdb_path {} {
-        set candidates [list \
-            [file join [_plugins_dir] SDB shots.db] \
-            [file join [_homedir] plugins SDB shots.db]]
-        foreach p $candidates {
-            if {[file isfile $p]} { return $p }
+        variable sdb_source
+        variable _sdb_err_logged
+        if {[llength [info commands ::plugins::SDB::db_path]] \
+                && [info exists ::plugins::SDB::settings(db_path)]} {
+            if {[catch { ::plugins::SDB::db_path } p]} {
+                # Unexpected: logged once per distinct error, then fall back.
+                if {$p ne $_sdb_err_logged} {
+                    set _sdb_err_logged $p
+                    catch { msg -WARN "MaintenanceTracker: SDB db_path failed, using the fallback: $p" }
+                }
+            } elseif {$p ne ""} {
+                set sdb_source "SDB db_path"
+                return $p
+            }
         }
-        return [lindex $candidates 0]
+        # v0.33.2 (review): SDB itself is homedir-rooted (even upstream),
+        # so the homedir candidates come before the data root.
+        set candidates [list \
+            plugin_directory [file join [_plugins_dir] SDB shots.db] \
+            homedir [file join [_homedir] plugins SDB shots.db]]
+        if {[llength [info commands ::data_directory]]} {
+            lappend candidates data_directory [file join [::data_directory] plugins SDB shots.db]
+        }
+        foreach {src p} $candidates {
+            if {[file isfile $p]} {
+                set sdb_source $src
+                return $p
+            }
+        }
+        set sdb_source "not found"
+        return [lindex $candidates 1]
     }
 
     # Pass 25: idempotent. The handle is closed after every refresh and
@@ -516,12 +573,20 @@ namespace eval ::plugins::MaintenanceTracker {
         }
 
         _close_db
-        # Prefer a true read-only handle so we can never lock or alter SDB.
-        if {![catch { sqlite3 $db_handle $path -readonly true }]} { return $db_handle }
-        # Older sqlite3 builds without -readonly: open normally, still SELECT-only.
-        if {![catch { sqlite3 $db_handle $path }]} { return $db_handle }
-        set last_db_error "Could not open SDB read-only."
-        return ""
+        # A true read-only handle so we can never lock or alter SDB.
+        # v0.33.6: read-only ONLY -- the plain (writable) handle that used
+        # to be tried when this failed is gone; a failure is logged once
+        # and the shot counts read as unavailable (Diagnostics says why).
+        if {[catch { sqlite3 $db_handle $path -readonly true } err]} {
+            set last_db_error "Could not open SDB read-only: $err"
+            variable _ro_err_logged
+            if {![info exists _ro_err_logged] || $_ro_err_logged ne $err} {
+                set _ro_err_logged $err
+                catch { msg -WARN "MaintenanceTracker: could not open SDB read-only ($path): $err" }
+            }
+            return ""
+        }
+        return $db_handle
     }
 
     # --- Dynamic schema detection (never assume a fixed schema) ---
@@ -777,11 +842,13 @@ namespace eval ::plugins::MaintenanceTracker {
         variable _prof_bev_cache
         if {$fn eq ""} { return "" }
         if {[dict exists $_prof_bev_cache $fn]} { return [dict get $_prof_bev_cache $fn] }
-        # The core's homedir is where select_profile looks (vars.tcl:2940);
-        # without it (offline) there is nothing to read -- and no caching.
-        if {![llength [info commands ::homedir]]} { return "" }
+        # _profiles_dir is where select_profile looks (v0.33.1: the data
+        # root where the core has one); without a core root (offline)
+        # there is nothing to read -- and no caching.
+        set dir [_profiles_dir]
+        if {$dir eq ""} { return "" }
         set bev ""
-        set path [file join [::homedir] profiles "${fn}.tcl"]
+        set path [file join $dir "${fn}.tcl"]
         if {[file isfile $path] && [file readable $path] \
                 && [llength [info commands ::read_binary_file]]} {
             if {[catch {
@@ -801,16 +868,18 @@ namespace eval ::plugins::MaintenanceTracker {
     }
 
     # v0.24.1 (Pass 30): 1 when `profiles/<fn>.tcl` exists -- the exact
-    # path select_profile loads (vars.tcl:2940) -- 0 when it does not,
-    # "" when unknown (no core homedir: offline only). Checked BEFORE
+    # path select_profile loads (v0.33.1: under _profiles_dir, the data
+    # root upstream, homedir on 1.46.1) -- 0 when it does not, "" when
+    # unknown (no core data_directory or homedir: offline only). Checked BEFORE
     # select_profile: the core resets part of ::settings before its own
     # file check, and Graphical_Flow_Calibrator's wrapper (its
     # plugin.tcl:456) drops the core's "-1", so the return value alone
     # cannot be trusted on a real tablet.
     proc _profile_file_exists {fn} {
         if {$fn eq ""} { return 0 }
-        if {![llength [info commands ::homedir]]} { return "" }
-        return [file isfile [file join [::homedir] profiles "${fn}.tcl"]]
+        set dir [_profiles_dir]
+        if {$dir eq ""} { return "" }
+        return [file isfile [file join $dir "${fn}.tcl"]]
     }
 
     # v0.24.0: {filename title} when the tracker links a CLEANING
@@ -863,6 +932,7 @@ namespace eval ::plugins::MaintenanceTracker {
     # on_major_state_change callback. Never throws (a listener error
     # would surface in the core's event dispatch); every read is guarded.
     proc _on_state_change {event_dict} {
+        variable _send_pending
         variable _cycle_state
         variable _cycle_enter
         variable _espresso_enter
@@ -914,8 +984,17 @@ namespace eval ::plugins::MaintenanceTracker {
                 set _cycle_state $this
                 set _cycle_enter $now
             }
+            # v0.33.2: a stale switch-back whose cleaning profile is no
+            # longer loaded is dropped here (and on MT's page shows).
+            _reap_stale_run
             # v0.27.0: the profile-run switch-back watches Espresso too.
             _run_on_state $this $prev
+            # v0.33.6: a profile send held for a busy / asleep /
+            # disconnected machine goes once it is idle (500 ms later, so
+            # the core's own state has settled; _send_profile re-checks).
+            if {$_send_pending && $this in {Idle SchedIdle}} {
+                after 500 ::plugins::MaintenanceTracker::_flush_send
+            }
             # Espresso timing for the cleaning-profile backflush check,
             # measured here and consumed by _on_flow_complete.
             if {$this eq "Espresso"} {
@@ -1003,6 +1082,8 @@ namespace eval ::plugins::MaintenanceTracker {
         array set diag {}
         set diag(refreshed) $now
         set diag(sdb_path) [sdb_path]
+        variable sdb_source
+        set diag(sdb_source) $sdb_source
 
         # -- Read-only DB pass: totals + per-item counts --
         set sdb_ok 0
@@ -3678,8 +3759,9 @@ namespace eval ::plugins::MaintenanceTracker {
 
     # v0.26.0: the pages that show action notes / the Clean arm (Detail
     # and, since Pass 32, Steps) repaint only when on screen.
+    # v0.33.0: the list too (its run status chip).
     proc _refresh_action_pages {} {
-        foreach pg {MaintenanceTracker_detail MaintenanceTracker_steps} {
+        foreach pg {MaintenanceTracker_settings MaintenanceTracker_detail MaintenanceTracker_steps} {
             if {[_page_is_current $pg]} {
                 if {[catch { ::dui::pages::${pg}::refresh } err]} {
                     catch { msg "MaintenanceTracker: $pg refresh failed: $err" }
@@ -3690,14 +3772,51 @@ namespace eval ::plugins::MaintenanceTracker {
 
     # DrinkMenu's _machine_busy, copied: "" when a tap may change the
     # loaded profile, else the state name that refuses it.
+    # v0.32.0: SchedIdle (state 21, the scheduled wake) rests like Idle.
     proc _machine_busy {} {
         set handle unknown
         catch { set handle $::de1(device_handle) }
         if {$handle eq "0"} { return "" }
         set name unknown
         catch { set name $::de1_num_state($::de1(state)) }
-        if {$name in {Idle Sleep GoingToSleep}} { return "" }
+        if {$name in {Idle SchedIdle Sleep GoingToSleep}} { return "" }
         return $name
+    }
+
+    # v0.32.0: 1 when the app holds a live connection to the machine
+    # (device_handle is "0" or "" before and between connections).
+    proc _machine_connected {} {
+        if {![info exists ::de1(device_handle)]} { return 0 }
+        return [expr {$::de1(device_handle) ni {0 {}}}]
+    }
+
+    # v0.32.0: the machine's state name, "" when the app has none yet.
+    proc _machine_state {} {
+        if {![info exists ::de1(state)]} { return "" }
+        set num $::de1(state)
+        if {![info exists ::de1_num_state($num)]} { return "" }
+        return $::de1_num_state($num)
+    }
+
+    # v0.32.0: 1 when the loaded profile has edits the user has not saved
+    # (the core's own flag; the switch would throw them away).
+    proc _profile_unsaved {} {
+        return [expr {[info exists ::settings(profile_has_changed)] \
+            && $::settings(profile_has_changed) eq "1"}]
+    }
+
+    # v0.32.0: the refusal for a tapped Start / Start Clean, "" when the
+    # machine may take it: connected and awake (busy states are still
+    # _machine_busy's). John's review: "does nothing if the machine is
+    # mid-shot or asleep".
+    proc _tap_machine_block {what} {
+        if {![_machine_connected]} {
+            return [translate "The machine is not connected."]
+        }
+        if {[_machine_state] in {Sleep GoingToSleep}} {
+            return "[translate {The machine is asleep. Wake it, then tap}] $what."
+        }
+        return ""
     }
 
     proc link_profile {id} {
@@ -3712,7 +3831,7 @@ namespace eval ::plugins::MaintenanceTracker {
         # v0.24.1: a profile with no file (e.g. loaded from a shot) would
         # make a link that can never load again.
         if {[_profile_file_exists $fn] eq "0"} {
-            catch { msg -WARN "MaintenanceTracker: not linking '$fn' to '$id': no profiles/$fn.tcl" }
+            catch { msg -WARN "MaintenanceTracker: not linking '$fn' to '$id': no [file join [_profiles_dir] $fn.tcl]" }
             _set_prof_note [translate "No saved file for this profile. Pick it in the profile list first."]
             return 0
         }
@@ -3766,7 +3885,8 @@ namespace eval ::plugins::MaintenanceTracker {
     #  Clean has no stock confirmation page (the Machine tab's Clean
     #  button calls start_cleaning directly), so MT asks first: the
     #  first tap arms for 8 s, the second calls the core's
-    #  start_cleaning. Connected + not busy, or it refuses.
+    #  start_cleaning. Connected, awake (v0.32.0) and not busy, or it
+    #  refuses.
     #
     #  Both leave MT's own dialog stack one close_dialog per level first
     #  (the _return_to_page loop), so the core's page load never has to
@@ -3876,11 +3996,12 @@ namespace eval ::plugins::MaintenanceTracker {
         variable clean_armed
         variable clean_arm_id
         if {[_item_link $id] ne "clean"} { return "refused" }
-        set handle 0
-        catch { set handle $::de1(device_handle) }
-        if {$handle eq "0" || $handle eq ""} {
+        # v0.32.0: connected and awake (was: asleep allowed, so the clean
+        # cycle could go to a sleeping, cold machine).
+        set why [_tap_machine_block [translate "Start Clean"]]
+        if {$why ne ""} {
             _disarm_clean
-            _set_prof_note [translate "The machine is not connected."]
+            _set_prof_note $why
             return "refused"
         }
         set busy [_machine_busy]
@@ -3910,10 +4031,14 @@ namespace eval ::plugins::MaintenanceTracker {
         return "started"
     }
 
-    # v0.27.0: the ONE way this plugin changes the app's profile (Load,
-    # Start, and the automatic switch-back all come here): file check
-    # first (v0.24.1), the core's select_profile, then the debounced
-    # save + send to the machine (DrinkMenu v1.16.0's To-machine tap).
+    # v0.27.0: the ONE way this plugin changes the app's profile (Start,
+    # Switch back now and the automatic switch-back all come here): file
+    # check first (v0.24.1), the core's select_profile, then 1 s later the
+    # core's ::save_settings (the app's own settings.tdb) and
+    # ::save_settings_to_de1 (the profile goes to the machine) -- the
+    # calls the core Settings page's Ok makes (DrinkMenu v1.16.0's
+    # To-machine tap). v0.32.0: both qualified (the after-script always
+    # ran them at global level) and checked to exist first.
     # Returns "" on success, else the reason for the page's message line.
     proc _switch_profile {fn} {
         variable prof_send_id
@@ -3928,43 +4053,62 @@ namespace eval ::plugins::MaintenanceTracker {
         if {$r eq "-1"} {
             return [translate "Profile file missing. Unlink and link it again."]
         }
-        catch { after cancel $prof_send_id }
-        set prof_send_id [after 1000 {
-            if {[catch {
-                save_settings
-                save_settings_to_de1
-            } err]} {
-                catch { msg "MaintenanceTracker: could not send the machine settings: $err" }
-            }
-        }]
+        if {$prof_send_id ne ""} { after cancel $prof_send_id }
+        set prof_send_id [after 1000 ::plugins::MaintenanceTracker::_send_profile]
         return ""
     }
 
-    # Public: load the tracker's linked profile into the app (the
-    # machine receives it on the debounced send). Returns 1 on success.
-    proc load_linked_profile {id} {
-        set prof [_item_profile $id]
-        if {$prof eq ""} { return 0 }
-        lassign $prof fn title
-        set busy [_machine_busy]
-        if {$busy ne ""} {
-            _set_prof_note "[translate {Machine busy}] ($busy). [translate {Wait until it is idle.}]"
-            return 0
+    # The debounced save + send after a switch (see _switch_profile).
+    # v0.33.6: the machine state is re-checked right before the send (the
+    # switch was decided 1 s earlier; a group-head press in that second
+    # must not get a profile upload mid-shot -- the core's
+    # de1_send_shot_frames has no state guard). The app's own settings
+    # file is saved at once (no machine action); the send waits for the
+    # machine to be connected and Idle / SchedIdle (_send_pending, flushed
+    # by the state listener). The core also sends the loaded profile
+    # itself on every new connection.
+    variable _send_pending 0
+
+    proc _send_profile {} {
+        variable prof_send_id
+        variable _send_pending
+        set prof_send_id ""
+        foreach cmd {::save_settings ::save_settings_to_de1} {
+            if {![llength [info commands $cmd]]} {
+                catch { msg -WARN "MaintenanceTracker: the app's $cmd is missing; the profile was not saved or sent" }
+                return
+            }
         }
-        # v0.24.1: never hand the core a missing file (logged here, the
-        # check itself lives in _switch_profile).
-        if {[_profile_file_exists $fn] eq "0"} {
-            catch { msg -WARN "MaintenanceTracker: linked profile '$fn' for '$id' has no profiles/$fn.tcl; not loading" }
+        if {[catch { ::save_settings } err]} {
+            catch { msg "MaintenanceTracker: could not save the app settings: $err" }
         }
-        set why [_switch_profile $fn]
-        if {$why ne ""} {
-            _set_prof_note $why
-            return 0
+        set st [_machine_state]
+        if {![_machine_connected] || $st ni {Idle SchedIdle}} {
+            if {![_machine_connected]} { set st "not connected" }
+            if {!$_send_pending} {
+                catch { msg -NOTICE "MaintenanceTracker: profile send held (machine $st); it goes when the machine is idle" }
+            }
+            set _send_pending 1
+            _set_prof_note [translate "The profile goes to the machine as soon as it is idle."]
+            return
         }
-        catch { msg "MaintenanceTracker: loaded linked profile '$fn' for '$id'" }
-        _set_prof_note "[translate {Loaded:}] $title. [translate {Press the espresso button on the machine.}]"
-        return 1
+        set _send_pending 0
+        if {[catch { ::save_settings_to_de1 } err]} {
+            catch { msg "MaintenanceTracker: could not send the machine settings: $err" }
+        }
     }
+
+    # v0.33.6: the held send, from the state listener.
+    proc _flush_send {} {
+        variable _send_pending
+        if {!$_send_pending} { return }
+        catch { msg -NOTICE "MaintenanceTracker: sending the held profile now that the machine is idle" }
+        _send_profile
+    }
+
+    # v0.32.0: the old public "load the linked profile" entry point (no
+    # caller since v0.26.0, when Detail's Start began opening Steps) is
+    # gone; Start on Steps is the only way in.
 
     # ------------------------------------------------------------------
     #  Profile run with switch-back (Pass 33, v0.27.0). Start on a
@@ -3978,32 +4122,74 @@ namespace eval ::plugins::MaintenanceTracker {
     #      the profile must still be the cleaning one then), or 20 s after
     #      the Espresso state ends if the run never reached the pour;
     #    - on "Switch back now";
-    #    - 10 minutes after Start if the group head was never pressed;
-    #    - on the next app start, if the app restarted in between.
-    #  Never while the machine is busy (retries every 5 s), and only when
-    #  the cleaning profile is still the loaded one -- a profile the user
-    #  picked meanwhile is theirs, and the switch-back is dropped. The
-    #  pending switch-back is persisted in settings(run_restore) so a
-    #  restart cannot strand the cleaning profile.
+    #    - 10 minutes after Start if the group head was never pressed.
+    #  Only when the cleaning profile is still the loaded one -- a profile
+    #  the user picked meanwhile is theirs, and the switch-back is dropped.
+    #
+    #  v0.32.0 (John Buckman's review of de1app PR #371): the automatic
+    #  ones (run-complete, run-ended, timeout) happen only inside a run
+    #  started in THIS app session (run_live, memory only) and only when
+    #  _auto_switch_block passes: connected, Idle (or SchedIdle), no
+    #  unsaved profile edits, plugin enabled. A busy machine retries every
+    #  5 s for up to 10 min; asleep, disconnected, unsaved edits, disabled
+    #  or still busy after 10 min = no switch: the run turns stale, the
+    #  skip is logged and Steps keeps "Switch back now". Nothing happens
+    #  at app start any more (v0.27.0 switched back 20 s after it): a
+    #  switch-back left in settings(run_restore) by an earlier session is
+    #  stale from the start and waits for the user's tap.
     # ------------------------------------------------------------------
 
     variable run_timeout_s 600
     variable run_started 0
+    variable run_live 0
+    # Why the last live run of this session turned stale ("" = it never
+    # did, so a stale entry is one an app restart left behind).
+    variable run_skip_why ""
     variable _run_timeout_id ""
     variable _run_restore_id ""
     variable _run_retry_id ""
     variable _run_tries 0
+    # v0.33.2 (pass 42): the reason the pending retry chain is for (a
+    # user's "cancel" chain is never replaced by an automatic call), and
+    # 1 between the end of a started run's Espresso and its
+    # after_flow_complete (the core saves the shot file and MT
+    # auto-records then: no switch may happen before it).
+    variable _run_retry_reason ""
+    variable _flow_pending 0
+    # v0.33.3: the flag-clearing fallback for an Espresso run on a stale
+    # entry (a live started run's own fallback is _run_ended_fallback),
+    # and an automatic reason left to a pending user cancel chain, run if
+    # that chain ends without switching.
+    variable _flow_clear_id ""
+    variable _run_deferred ""
+    # v0.33.2: the last switch-back outcome, memory only, for run_status:
+    # "" | switched | skipped | refused | dropped | gave_up, its reason
+    # (the trigger for switched, the cause otherwise) and epoch seconds.
+    variable run_outcome ""
+    variable run_outcome_reason ""
+    variable run_outcome_at ""
 
-    # The pending switch-back as a dict, or "" when none.
+    # The pending switch-back as a dict, or "" when none. v0.33.2: no
+    # catch (Lumen polls run_status every 200 ms; a swallowed error
+    # leaves $::errorInfo dirty for the core's BLE log line).
     proc _run_pending {} {
         variable settings
         set rr ""
-        catch { set rr $settings(run_restore) }
+        if {[info exists settings(run_restore)]} { set rr $settings(run_restore) }
         if {![string is list $rr] || [llength $rr] % 2 != 0 || ![dict exists $rr prev_fn] \
                 || ![dict exists $rr clean_fn]} {
             return ""
         }
         return $rr
+    }
+
+    proc _run_outcome {outcome reason} {
+        variable run_outcome
+        variable run_outcome_reason
+        variable run_outcome_at
+        set run_outcome $outcome
+        set run_outcome_reason $reason
+        set run_outcome_at [clock seconds]
     }
 
     proc _run_pending_for {id} {
@@ -4012,30 +4198,309 @@ namespace eval ::plugins::MaintenanceTracker {
         return [expr {[dict exists $rr item] && [dict get $rr item] eq $id}]
     }
 
+    # v0.33.2: no catch either (same 200 ms poll path).
     proc _loaded_profile {} {
-        set fn ""
-        catch { set fn [string trim $::settings(profile_filename)] }
-        return $fn
+        if {![info exists ::settings(profile_filename)]} { return "" }
+        return [string trim $::settings(profile_filename)]
     }
 
+    # v0.33.2 (pass 42): a stale entry never comes back to life. Once the
+    # loaded profile differs from the cleaning profile of an entry that is
+    # not this session's live run, the entry is dropped (a live run's own
+    # timers decide its fate). Called from write paths only -- MT's page
+    # show hooks and the state-change listener -- never from run_status,
+    # which stays read-only. Returns 1 when it dropped one.
+    proc _reap_stale_run {} {
+        variable run_live
+        if {$run_live} { return 0 }
+        set rr [_run_pending]
+        if {$rr eq ""} { return 0 }
+        if {[string equal -nocase [_loaded_profile] [dict get $rr clean_fn]]} { return 0 }
+        catch { msg -NOTICE "MaintenanceTracker: stale switch-back dropped: '[_loaded_profile]' is loaded now, not '[dict get $rr clean_fn]'" }
+        _run_outcome dropped "cleaning profile no longer loaded"
+        _clear_run
+        return 1
+    }
+
+    # v0.33.2: 1 when the run's tracker still exists and still links a
+    # profile (its Detail and Steps can show the run); 0 after a Delete or
+    # an Unlink, when the chip switches back itself on a tap instead.
+    proc _run_item_ok {} {
+        set rr [_run_pending]
+        if {$rr eq "" || ![dict exists $rr item]} { return 0 }
+        return [expr {[lindex [_item_link [dict get $rr item]] 0] eq "profile"}]
+    }
+
+    # v0.32.0: the run as the pages show it, from the LIVE loaded
+    # profile: none (no entry, or the cleaning profile is no longer
+    # loaded -- e.g. a core Settings Cancel put the old one back), armed
+    # (live, group head not pressed yet), running (live, pressed) or
+    # stale (an entry this session's run did not make or gave up on).
+    proc _run_state {} {
+        variable run_live
+        variable run_started
+        set rr [_run_pending]
+        if {$rr eq ""} { return none }
+        if {![string equal -nocase [_loaded_profile] [dict get $rr clean_fn]]} { return none }
+        if {!$run_live} { return stale }
+        if {$run_started} { return running }
+        return armed
+    }
+
+    # v0.33.3: through run_status, so every surface (Steps' label, callout
+    # and button, Detail's line) honours "none while disabled".
+    proc _run_state_for {id} {
+        if {![_run_pending_for $id]} { return none }
+        return [dict get [run_status] state]
+    }
+
+    # v0.32.0: the gate for every AUTOMATIC switch-back (run-complete,
+    # run-ended, timeout). "" = switch now; "busy <state>" = try again in
+    # 5 s; any other answer = skip (the run turns stale). The user's
+    # Switch back now never comes here.
+    proc _auto_switch_block {} {
+        variable run_live
+        if {!$run_live} { return "not a run of this session" }
+        if {[llength [info commands ::plugin_enabled]] && ![::plugin_enabled MaintenanceTracker]} {
+            return "plugin disabled"
+        }
+        if {![_machine_connected]} { return "machine not connected" }
+        set st [_machine_state]
+        if {$st in {Sleep GoingToSleep}} { return "machine asleep" }
+        if {$st ni {Idle SchedIdle}} {
+            if {$st eq ""} { set st unknown }
+            return "busy $st"
+        }
+        if {[_profile_unsaved]} { return "unsaved profile edits" }
+        return ""
+    }
+
+    # v0.32.0: a live run that may no longer switch back on its own. The
+    # entry stays (Steps offers Switch back now); run_started goes back
+    # to 0 too, so Lumen's banner stops saying "comes back after the run".
+    proc _run_go_stale {reason why} {
+        variable settings
+        variable run_live
+        variable run_started
+        variable run_skip_why
+        variable _run_tries
+        variable _flow_pending
+        variable _flow_clear_id
+        # v0.33.4 (pass 44): a run that turns stale while its shot is
+        # still being saved keeps the wait (the timers go, the flag and a
+        # flag-only fallback come back), so Switch back now still waits.
+        set saving $_flow_pending
+        _cancel_run_timers
+        if {$saving} {
+            set _flow_pending 1
+            set _flow_clear_id [after 20000 ::plugins::MaintenanceTracker::_flow_fallback]
+        }
+        set run_live 0
+        set run_started 0
+        set _run_tries 0
+        set run_skip_why $why
+        _run_outcome skipped $why
+        set clean ""
+        set rr [_run_pending]
+        if {$rr ne ""} { set clean [dict get $rr clean_fn] }
+        catch { msg -NOTICE "MaintenanceTracker: switch-back skipped ($reason): $why; '$clean' stays loaded, Steps offers Switch back now" }
+    }
+
+    # v0.33.2: why a stale run did not switch back, in words ("" = it was
+    # left by an app restart). Steps and Detail say the same.
+    proc _run_skip_phrase {} {
+        variable run_skip_why
+        switch -- $run_skip_why {
+            "" { return "" }
+            "machine asleep" { return [translate "the machine was asleep"] }
+            "machine not connected" { return [translate "the machine was not connected"] }
+            "unsaved profile edits" { return [translate "the profile has unsaved changes"] }
+            "plugin disabled" { return [translate "Maintenance Tracker is disabled"] }
+        }
+        return [translate "the machine stayed busy"]
+    }
+
+    # v0.32.0: the Steps line for a stale run.
+    proc _run_stale_text {rr} {
+        set clean [_short_text [dict get $rr clean_title] 32]
+        set prev [_short_text [dict get $rr prev_title] 32]
+        set w [_run_skip_phrase]
+        if {$w eq ""} {
+            return "$clean [translate {is still loaded from before the app restarted. Tap Switch back now for}] $prev."
+        }
+        return "[translate {Not switched back:}] $w. [translate {Tap Switch back now for}] $prev."
+    }
+
+    # v0.33.0 (pass 40): the run as one public dict, for MT's own pages
+    # and for skins (Lumen's cleaning banner can read it instead of
+    # settings(run_restore) + ts + run_timeout_s):
+    #   state       none | armed | running | stale  (_run_state, from the
+    #               LIVE loaded profile)
+    #   item        the tracker whose Start made it ("" with none)
+    #   clean_fn clean_title prev_fn prev_title
+    #   back_at     armed only, and only while the 10 min timeout is still
+    #               pending and in the future: when it switches back,
+    #               epoch seconds. "" otherwise -- a stale run has none,
+    #               and neither has an armed run waiting for a busy machine
+    #               after its timeout (v0.33.2)
+    #   skip_why    stale only: "" = left by an app restart, else why this
+    #               session's run did not switch back
+    #   outcome reason at  (v0.33.2) the last switch-back outcome of this
+    #               app session, whatever the state: "" | switched | skipped
+    #               | refused | dropped | gave_up; reason = the trigger for
+    #               switched (cancel, run-complete, run-ended, timeout), the
+    #               cause otherwise; at = epoch seconds ("" with none)
+    # State none whenever the plugin is disabled (v0.33.2: the core still
+    # loads a disabled plugin's code). Read-only: changes nothing.
+    proc run_status {} {
+        variable run_timeout_s
+        variable run_skip_why
+        variable run_outcome
+        variable run_outcome_reason
+        variable run_outcome_at
+        variable _run_timeout_id
+        set d [dict create state none item "" clean_fn "" clean_title "" \
+            prev_fn "" prev_title "" back_at "" skip_why "" outcome "" reason "" at ""]
+        # v0.33.3: a disabled plugin reports nothing at all, outcome included.
+        if {[llength [info commands ::plugin_enabled]] && ![::plugin_enabled MaintenanceTracker]} {
+            return $d
+        }
+        dict set d outcome $run_outcome
+        dict set d reason $run_outcome_reason
+        dict set d at $run_outcome_at
+        set st [_run_state]
+        if {$st eq "none"} { return $d }
+        set rr [_run_pending]
+        dict set d state $st
+        foreach k {item clean_fn clean_title prev_fn prev_title} {
+            if {[dict exists $rr $k]} { dict set d $k [dict get $rr $k] }
+        }
+        if {[dict get $d clean_title] eq ""} { dict set d clean_title [dict get $d clean_fn] }
+        if {[dict get $d prev_title] eq ""} { dict set d prev_title [dict get $d prev_fn] }
+        if {$st eq "armed" && $_run_timeout_id ne "" && [dict exists $rr ts] \
+                && [string is wide -strict [dict get $rr ts]]} {
+            set back [expr {[dict get $rr ts] + $run_timeout_s}]
+            if {$back > [clock seconds]} { dict set d back_at $back }
+        }
+        if {$st eq "stale"} { dict set d skip_why $run_skip_why }
+        return $d
+    }
+
+    # v0.33.0: the one status line the list chip and Detail show ("" =
+    # no run). surface list: the chip opens the run's tracker page;
+    # detail: that page, whose Start opens Steps (Switch back now).
+    # v0.33.2: an armed run with no back_at is waiting out a busy machine
+    # after its timeout ("when the machine is idle"); the stale line on
+    # Detail says why (Steps' reason); and when the run's tracker was
+    # deleted or unlinked the list chip offers the switch itself.
+    proc _run_status_text {surface} {
+        variable _run_retry_id
+        set d [run_status]
+        set st [dict get $d state]
+        if {$st eq "none"} { return "" }
+        set clean [_short_text [dict get $d clean_title] 32]
+        set prev [_short_text [dict get $d prev_title] 32]
+        set orphan [expr {$surface eq "list" && ![_run_item_ok]}]
+        if {$st eq "armed"} {
+            set lead "$clean [translate {loaded}]"
+            if {[dict get $d back_at] ne ""} {
+                set rest "$prev [translate {comes back after the run, or at}] [_fmt_time [dict get $d back_at]]"
+            } elseif {$_run_retry_id ne ""} {
+                set rest "$prev [translate {comes back when the machine is idle}]"
+            } else {
+                set rest "$prev [translate {comes back after the run}]"
+            }
+        } elseif {$st eq "running"} {
+            set lead "$clean [translate {running}]"
+            set rest "$prev [translate {comes back when it finishes}]"
+        } else {
+            set lead "$clean [translate {is still loaded}]"
+            if {$orphan} {
+                set rest "$prev [translate {did not come back.}]"
+            } elseif {$surface eq "list"} {
+                set rest "$prev [translate {did not come back. Tap to see why.}]"
+            } else {
+                set w [_run_skip_phrase]
+                if {$w eq ""} { set w [translate "the app restarted during the run"] }
+                set rest "$prev [translate {did not come back}] ($w). [translate {Tap Start, then Switch back now.}]"
+            }
+        }
+        if {$orphan} {
+            # v0.33.3: the suffix follows a full sentence.
+            if {![string match {*.} $rest]} { append rest "." }
+            append rest " [translate {Tap to switch back now.}]"
+        }
+        return [_dot_join $lead $rest]
+    }
+
+    # v0.33.0: the status line's colour role: ok while this session's run
+    # is on track, amber once it is stale ("" = no run). v0.33.3: from
+    # run_status, so a disabled plugin shows no chip.
+    proc _run_status_role {} {
+        switch -- [dict get [run_status] state] {
+            armed - running { return ok }
+            stale { return amber }
+        }
+        return ""
+    }
+
+    # v0.32.0: 1 while this page sits inside a core Settings session that
+    # began with another profile. The Extensions page's Settings link
+    # opens our page with page_to_show_when_off (de1app-core vars.tcl
+    # 2461-2463), which keeps ::nextpage(machine:off) on it until the
+    # Settings page's Ok or Cancel; upstream's Cancel (de1app 2100dca81)
+    # puts back the ::settings that show_settings backed up and sends them
+    # to the machine, which would undo our switch. Read-only: the backup
+    # is only compared, never touched.
+    proc _settings_cancel_would_undo {} {
+        if {![info exists ::plugins::MaintenanceTracker::ui_entry]} { return 0 }
+        set entry $::plugins::MaintenanceTracker::ui_entry
+        if {$entry eq "" || ![info exists ::nextpage(machine:off)] \
+                || $::nextpage(machine:off) ne $entry} {
+            return 0
+        }
+        if {![info exists ::settings_backup(profile_filename)]} { return 0 }
+        return [expr {![string equal -nocase \
+            [string trim $::settings_backup(profile_filename)] [_loaded_profile]]}]
+    }
+
+    # v0.33.3 (pass 43): _flow_pending is cleared here too, with the
+    # fallbacks that would have cleared it (CLAUDE.md stuck-flag rule: a
+    # new Start or a run turning stale inside the 20 s window used to
+    # cancel the fallback and leave every later switch, the user's tap
+    # included, busy-waiting until the next Espresso). A deferred
+    # automatic reason goes with the run's timers.
     proc _cancel_run_timers {} {
         variable _run_timeout_id
         variable _run_restore_id
         variable _run_retry_id
-        foreach v {_run_timeout_id _run_restore_id _run_retry_id} {
+        variable _run_retry_reason
+        variable _flow_clear_id
+        variable _flow_pending
+        variable _run_deferred
+        foreach v {_run_timeout_id _run_restore_id _run_retry_id _flow_clear_id} {
             set idv [set $v]
-            if {$idv ne ""} { catch { after cancel $idv } }
+            if {$idv ne ""} { after cancel $idv }
             set $v ""
         }
+        set _run_retry_reason ""
+        set _flow_pending 0
+        set _run_deferred ""
     }
 
     proc _clear_run {} {
         variable settings
         variable run_started
+        variable run_live
+        variable run_skip_why
         variable _run_tries
+        variable _flow_pending
         _cancel_run_timers
         set run_started 0
+        set run_live 0
+        set run_skip_why ""
         set _run_tries 0
+        set _flow_pending 0
         set settings(run_restore) ""
         save_settings
     }
@@ -4045,11 +4510,33 @@ namespace eval ::plugins::MaintenanceTracker {
     proc start_profile_run {id} {
         variable settings
         variable run_started
+        variable run_live
+        variable run_skip_why
         variable run_timeout_s
         variable _run_timeout_id
+        variable _flow_pending
         set prof [_item_profile $id]
         if {$prof eq ""} { return "refused" }
         lassign $prof clean_fn clean_title
+        # v0.33.4 (pass 44): never on a disabled plugin (its page stays
+        # reachable through Extensions > Settings, and run_status reports
+        # no run then, so Steps would offer Start over a pending one) ...
+        if {[llength [info commands ::plugin_enabled]] && ![::plugin_enabled MaintenanceTracker]} {
+            _set_prof_note [translate "Maintenance Tracker is disabled. Enable it in Extensions first."]
+            return "refused"
+        }
+        # ... and never while the previous cleaning shot is being saved
+        # (the switch would change the profile the save reads).
+        if {$_flow_pending} {
+            _set_prof_note [translate "Wait a few seconds while the app saves the shot, then tap Start."]
+            return "refused"
+        }
+        # v0.32.0 (owner decision 2026-10-20): connected and awake first.
+        set why [_tap_machine_block [translate "Start"]]
+        if {$why ne ""} {
+            _set_prof_note $why
+            return "refused"
+        }
         set busy [_machine_busy]
         if {$busy ne ""} {
             _set_prof_note "[translate {Machine busy}] ($busy). [translate {Wait until it is idle.}]"
@@ -4059,9 +4546,7 @@ namespace eval ::plugins::MaintenanceTracker {
             _set_prof_note [translate "Profile file missing. Unlink and link it again."]
             return "refused"
         }
-        set changed 0
-        catch { set changed $::settings(profile_has_changed) }
-        if {$changed eq "1"} {
+        if {[_profile_unsaved]} {
             _set_prof_note [translate "Your current profile has unsaved changes. Save it first, then tap Start."]
             return "refused"
         }
@@ -4100,6 +4585,13 @@ namespace eval ::plugins::MaintenanceTracker {
             return "refused"
         }
         set run_started 0
+        set run_live 1
+        set run_skip_why ""
+        # v0.33.2: a new run starts with no outcome.
+        foreach v {run_outcome run_outcome_reason run_outcome_at} {
+            variable $v
+            set $v ""
+        }
         set _run_timeout_id [after [expr {$run_timeout_s * 1000}] ::plugins::MaintenanceTracker::_run_timeout]
         catch { msg -NOTICE "MaintenanceTracker: run armed for '$id': '$clean_fn' loaded, '$prev_fn' comes back after the run (or in [expr {$run_timeout_s / 60}] min)" }
         _refresh_action_pages
@@ -4116,43 +4608,138 @@ namespace eval ::plugins::MaintenanceTracker {
     proc _run_timeout {} {
         variable _run_timeout_id
         variable run_started
+        variable run_live
         set _run_timeout_id ""
-        if {!$run_started} { _restore_profile timeout }
+        if {$run_live && !$run_started} { _restore_profile timeout }
     }
 
     # Switch back to the remembered profile. Idempotent; never throws.
-    proc _restore_profile {reason} {
+    # reason: cancel (the user's Switch back now / Lumen's banner tap) or
+    # an automatic one -- run-complete, run-ended, timeout (v0.32.0:
+    # those pass _auto_switch_block first). retry 1 = the 5 s busy retry.
+    proc _restore_profile {reason {retry 0}} {
         variable _run_retry_id
+        variable _run_retry_reason
         variable _run_tries
+        variable _flow_pending
+        variable _run_deferred
+        variable run_live
+        # v0.33.2 (pass 42): an automatic call never replaces the user's own
+        # Switch back now retry chain (it would re-judge the tap under
+        # _auto_switch_block and could skip it); that chain switches as
+        # soon as the machine allows. v0.33.3: the automatic reason is
+        # remembered, and runs if that chain ends without switching.
+        if {!$retry && $reason ne "cancel" && $_run_retry_id ne "" && $_run_retry_reason eq "cancel"} {
+            set _run_deferred $reason
+            catch { msg -NOTICE "MaintenanceTracker: automatic switch-back ($reason) left to the pending Switch back now" }
+            return
+        }
+        # v0.33.4: a user tap that replaces a pending AUTOMATIC retry keeps
+        # that chain's reason as the deferred one (judged if the tap does
+        # not switch), like an automatic call waiting on a tap's chain.
+        if {!$retry && $reason eq "cancel" && $_run_retry_id ne "" \
+                && $_run_retry_reason ne "" && $_run_retry_reason ne "cancel"} {
+            set _run_deferred $_run_retry_reason
+        }
+        # v0.32.0: never two retry chains (a tap during a busy retry used
+        # to start a second one); a new call starts a fresh 10 min.
+        if {$_run_retry_id ne ""} { after cancel $_run_retry_id }
         set _run_retry_id ""
+        set _run_retry_reason ""
+        if {!$retry} { set _run_tries 0 }
         if {[catch {
             set rr [_run_pending]
-            if {$rr ne ""} {
-                set busy [_machine_busy]
-                if {$busy ne "" && $_run_tries < 120} {
+            if {$rr eq ""} {
+                # nothing pending
+            } elseif {![string equal -nocase [_loaded_profile] [dict get $rr clean_fn]]} {
+                # Nothing to switch: just forget the entry (no machine
+                # action, whatever the machine is doing).
+                catch { msg -NOTICE "MaintenanceTracker: switch-back dropped ($reason): '[_loaded_profile]' is loaded now, not the cleaning profile" }
+                _run_outcome dropped "another profile is loaded"
+                _clear_run
+                _refresh_action_pages
+            } else {
+                set prev_fn [dict get $rr prev_fn]
+                set prev_title [dict get $rr prev_title]
+                if {$reason eq "cancel"} {
+                    # The user's tap: DrinkMenu's busy rule (asleep and
+                    # disconnected may switch, like the profile list),
+                    # never over unsaved edits.
+                    set busy [_machine_busy]
+                    if {$busy ne ""} {
+                        set block "busy $busy"
+                    } elseif {[_profile_unsaved]} {
+                        set block "unsaved profile edits"
+                    } else {
+                        set block ""
+                    }
+                } else {
+                    set block [_auto_switch_block]
+                }
+                # v0.33.2: between the end of a started run's Espresso and
+                # its after_flow_complete the core saves the shot file and
+                # MT auto-records, both reading the cleaning profile: every
+                # reason, the user's tap included, waits like a busy machine.
+                if {$_flow_pending && $block ne "not a run of this session"} {
+                    set block "busy waiting for the shot to be saved"
+                }
+                if {$block eq "not a run of this session"} {
+                    # An automatic call for a run that is not live (every
+                    # timer is cancelled when a run turns stale, so only a
+                    # straggler lands here): nothing to do.
+                } elseif {[string match "busy *" $block] && $_run_tries < 120} {
                     incr _run_tries
-                    set _run_retry_id [after 5000 [list ::plugins::MaintenanceTracker::_restore_profile $reason]]
-                } elseif {$busy ne ""} {
-                    catch { msg -WARN "MaintenanceTracker: switch-back gave up, machine busy ($busy) for 10 min; '[dict get $rr clean_fn]' stays loaded" }
-                    _clear_run
+                    set _run_retry_reason $reason
+                    set _run_retry_id [after 5000 [list ::plugins::MaintenanceTracker::_restore_profile $reason 1]]
+                    # v0.33.2: the status line can say "when the machine is
+                    # idle" now (a timeout's retry has no back_at).
+                    if {$_run_tries == 1} { _refresh_action_pages }
+                } elseif {$block ne "" && $reason eq "cancel"} {
+                    if {$block eq "unsaved profile edits"} {
+                        catch { msg -NOTICE "MaintenanceTracker: Switch back now refused: the loaded profile has unsaved edits" }
+                        _run_outcome refused $block
+                        _set_prof_note [translate "The loaded profile has unsaved changes. Save or undo them first, then tap Switch back now."]
+                    } else {
+                        catch { msg -WARN "MaintenanceTracker: Switch back now gave up, machine $block for 10 min" }
+                        _run_outcome gave_up "machine $block for 10 min"
+                        # v0.33.5: when a waiting automatic switch-back is
+                        # about to take over (it retries the busy machine
+                        # itself), the note must not ask for another tap.
+                        # "try again", not a promise: that retry still
+                        # passes _auto_switch_block (asleep / unsaved = no).
+                        if {$_run_deferred ne "" && $run_live} {
+                            _set_prof_note "[translate {Machine busy}]. [translate {It will try again by itself when the machine is idle.}]"
+                        } else {
+                            _set_prof_note "[translate {Machine busy}]. [translate {Wait until it is idle, then tap Switch back now.}]"
+                        }
+                    }
+                    _refresh_action_pages
+                    # v0.33.3: an automatic reason that waited for this
+                    # chain is not lost: it is judged now, under its own
+                    # rules (switch, retry, or the run turns stale).
+                    if {$_run_deferred ne "" && $run_live} {
+                        set deferred $_run_deferred
+                        set _run_deferred ""
+                        catch { msg -NOTICE "MaintenanceTracker: running the automatic switch-back ($deferred) that waited for Switch back now" }
+                        _restore_profile $deferred
+                    }
+                } elseif {$block ne ""} {
+                    if {[string match "busy *" $block]} {
+                        set block "machine $block for 10 min"
+                    }
+                    _run_go_stale $reason $block
                     _refresh_action_pages
                 } else {
-                    set cur [_loaded_profile]
-                    set prev_fn [dict get $rr prev_fn]
-                    set prev_title [dict get $rr prev_title]
-                    if {![string equal -nocase $cur [dict get $rr clean_fn]]} {
-                        catch { msg -NOTICE "MaintenanceTracker: switch-back dropped ($reason): '$cur' is loaded now, not the cleaning profile" }
-                        _clear_run
+                    set why [_switch_profile $prev_fn]
+                    _clear_run
+                    if {$why eq ""} {
+                        catch { msg -NOTICE "MaintenanceTracker: switched back to '$prev_fn' ($reason)" }
+                        _run_outcome switched $reason
+                        _set_prof_note "[translate {Switched back to}] $prev_title."
                     } else {
-                        set why [_switch_profile $prev_fn]
-                        _clear_run
-                        if {$why eq ""} {
-                            catch { msg -NOTICE "MaintenanceTracker: switched back to '$prev_fn' ($reason)" }
-                            _set_prof_note "[translate {Switched back to}] $prev_title."
-                        } else {
-                            catch { msg -WARN "MaintenanceTracker: switch-back to '$prev_fn' failed ($reason): $why" }
-                            _set_prof_note "[translate {Could not switch back to}] $prev_title: $why"
-                        }
+                        catch { msg -WARN "MaintenanceTracker: switch-back to '$prev_fn' failed ($reason): $why" }
+                        _run_outcome refused $why
+                        _set_prof_note "[translate {Could not switch back to}] $prev_title: $why"
                     }
                     _refresh_action_pages
                 }
@@ -4163,48 +4750,93 @@ namespace eval ::plugins::MaintenanceTracker {
         return
     }
 
-    # State-change hook (from _on_state_change).
+    # State-change hook (from _on_state_change). v0.32.0: only a live run
+    # (this session's Start) starts or schedules anything; the other-
+    # profile clear below also forgets a stale entry.
     proc _run_on_state {this prev} {
         variable run_started
+        variable run_live
         variable _run_timeout_id
         variable _run_restore_id
+        variable _flow_pending
+        variable _flow_clear_id
         set rr [_run_pending]
         if {$rr eq ""} { return }
         if {$this eq "Espresso" && $prev ne "Espresso"} {
-            if {[string equal -nocase [_loaded_profile] [dict get $rr clean_fn]]} {
+            set _flow_pending 0
+            if {$_flow_clear_id ne ""} { after cancel $_flow_clear_id }
+            set _flow_clear_id ""
+            if {![string equal -nocase [_loaded_profile] [dict get $rr clean_fn]]} {
+                catch { msg -NOTICE "MaintenanceTracker: a run started with '[_loaded_profile]', not the cleaning profile; switch-back dropped" }
+                _run_outcome dropped "a run started with another profile"
+                _clear_run
+                _refresh_action_pages
+            } elseif {$run_live} {
                 set run_started 1
-                if {$_run_timeout_id ne ""} { catch { after cancel $_run_timeout_id } }
+                if {$_run_timeout_id ne ""} { after cancel $_run_timeout_id }
                 set _run_timeout_id ""
                 catch { msg -NOTICE "MaintenanceTracker: cleaning run started with '[dict get $rr clean_fn]'" }
+                # v0.33.0: the status line now reads "running".
+                _refresh_action_pages
             } else {
-                catch { msg -NOTICE "MaintenanceTracker: a run started with '[_loaded_profile]', not the cleaning profile; switch-back dropped" }
-                _clear_run
+                catch { msg -NOTICE "MaintenanceTracker: a run started with '[dict get $rr clean_fn]', but its switch-back is stale; it stays a Switch back now tap" }
             }
-        } elseif {$prev eq "Espresso" && $this ne "Espresso" && $run_started} {
-            # Fallback for a run that never reached the pour (no
-            # after_flow_complete); the flow-complete path replaces it.
-            if {$_run_restore_id ne ""} { catch { after cancel $_run_restore_id } }
-            set _run_restore_id [after 20000 [list ::plugins::MaintenanceTracker::_restore_profile run-ended]]
+        } elseif {$prev eq "Espresso" && $this ne "Espresso"} {
+            if {$run_live && $run_started} {
+                # Fallback for a run that never reached the pour (no
+                # after_flow_complete); the flow-complete path replaces it.
+                # v0.33.2: until one of the two, no switch (_flow_pending).
+                set _flow_pending 1
+                if {$_run_restore_id ne ""} { after cancel $_run_restore_id }
+                set _run_restore_id [after 20000 ::plugins::MaintenanceTracker::_run_ended_fallback]
+            } elseif {[string equal -nocase [_loaded_profile] [dict get $rr clean_fn]]} {
+                # v0.33.3: a stale entry's cleaning profile run from the
+                # group head is guarded the same way (Steps' and Lumen's
+                # Switch back now invite a tap right at Idle); only the
+                # flag, no automatic switch-back.
+                set _flow_pending 1
+                if {$_flow_clear_id ne ""} { after cancel $_flow_clear_id }
+                set _flow_clear_id [after 20000 ::plugins::MaintenanceTracker::_flow_fallback]
+            }
         }
+    }
+
+    # v0.33.2: the 20 s run-ended fallback -- no after_flow_complete came,
+    # so nothing is being saved any more.
+    proc _run_ended_fallback {} {
+        variable _run_restore_id
+        variable _flow_pending
+        set _run_restore_id ""
+        set _flow_pending 0
+        _restore_profile run-ended
+    }
+
+    # v0.33.3: the stale entry's 20 s fallback: only clears the flag.
+    proc _flow_fallback {} {
+        variable _flow_clear_id
+        variable _flow_pending
+        set _flow_clear_id ""
+        set _flow_pending 0
     }
 
     # Flow-complete hook (from _on_flow_complete, after auto-record).
     proc _run_on_flow_complete {} {
         variable run_started
+        variable run_live
         variable _run_restore_id
-        if {[_run_pending] eq "" || !$run_started} { return }
-        if {$_run_restore_id ne ""} { catch { after cancel $_run_restore_id } }
+        variable _flow_pending
+        variable _flow_clear_id
+        # v0.33.2: the shot is saved and auto-recorded; switches may go.
+        set _flow_pending 0
+        if {$_flow_clear_id ne ""} { after cancel $_flow_clear_id }
+        set _flow_clear_id ""
+        if {[_run_pending] eq "" || !$run_live || !$run_started} { return }
+        if {$_run_restore_id ne ""} { after cancel $_run_restore_id }
         set _run_restore_id [after 5000 [list ::plugins::MaintenanceTracker::_restore_profile run-complete]]
     }
 
-    # App start: a switch-back left pending by a restart. Runs once, 20 s
-    # after main (profile and connection settled).
-    proc _resume_pending_run {} {
-        set rr [_run_pending]
-        if {$rr eq ""} { return }
-        catch { msg -NOTICE "MaintenanceTracker: a switch-back was pending at start; restoring '[dict get $rr prev_fn]'" }
-        _restore_profile restart
-    }
+    # v0.32.0: the switch-back 20 s after app start is gone; an entry
+    # from an earlier session is stale (_run_state).
 
     # ------------------------------------------------------------------
     #  Instructions (Pass 32, v0.26.0). Every tracker gets a Steps page:
@@ -4367,7 +4999,8 @@ namespace eval ::plugins::MaintenanceTracker {
         # v0.31.0: labels picked with if, never expr ?: (owner rule).
         switch -- [lindex [_item_link $id] 0] {
             profile {
-                if {[_run_pending_for $id]} { return [translate "Switch back now"] }
+                # v0.32.0: from the live loaded profile (_run_state).
+                if {[_run_state_for $id] ne "none"} { return [translate "Switch back now"] }
                 return [translate "Start"]
             }
             descale { return [translate "Open Descale"] }
@@ -4700,6 +5333,33 @@ namespace eval ::dui::pages::MaintenanceTracker_settings {
             -font $L(font_caption) -width $L(content_w) -fill $L(text_mut) \
             -anchor center -justify center
 
+        # v0.33.0 (pass 40, John Buckman's review of de1app PR #371): while
+        # a cleaning-profile run is armed, running or stale, the subtitle
+        # slot becomes a status chip -- card face, green (amber once
+        # stale) outline and one line of text -- that opens the run's
+        # tracker page (the card tap's open_detail; its Start leads to
+        # Steps and Switch back now). Born hidden; refresh swaps it with
+        # the subtitle. Symmetric about the title and clear of the theme
+        # button (btn_h + lg in from each edge); 58..86 ref sits under the
+        # title and 18 ref above the toolbar at 104.
+        set chip_x1 [expr {$lx + $L(btn_h) + $L(lg)}]
+        set chip_x2 [expr {$rx - $L(btn_h) - $L(lg)}]
+        set chip_y1 [expr {int(round(58 * $L(scale)))}]
+        set chip_y2 [expr {int(round(86 * $L(scale)))}]
+        ::plugins::MaintenanceTracker::rounded_rect $page $chip_x1 $chip_y1 $chip_x2 $chip_y2 \
+            $L(btn_radius) -fill $L(card_bg) -outline $L(col_ok) -width 2 \
+            -tags run_chip -initial_state hidden
+        dui add dtext $page $cx $L(header_subtitle_y) -tags run_line -text "" \
+            -font $L(font_caption) -fill $L(col_ok) -anchor center -justify center \
+            -initial_state hidden
+        # v0.33.2: the tap rect is the touch minimum (btn_h, 60 ref) tall,
+        # centred on the chip (the chip art stays 28 ref); it only covers
+        # the header's non-interactive title and toolbar text.
+        set tap_y1 [expr {$L(header_subtitle_y) - $L(btn_h) / 2}]
+        dui add dbutton $page $chip_x1 $tap_y1 $chip_x2 [expr {$tap_y1 + $L(btn_h)}] -tags run_tap \
+            -command [list ::plugins::MaintenanceTracker::_tap_art $page run_chip ::dui::pages::MaintenanceTracker_settings::run_click] \
+            -initial_state hidden
+
         # v0.19.0: theme toggle, top-right corner of the header (the
         # design system's mode-button slot). Face = moon in light mode
         # / sun in dark (FA glyphs from the app's table; text fallback
@@ -4903,6 +5563,25 @@ namespace eval ::dui::pages::MaintenanceTracker_settings {
         }
     }
 
+    # v0.33.0: the run status chip -> the run's tracker page, by the card
+    # tap's own path (Steps' Back returns to Detail, so Detail is the
+    # page under it; opening Steps from here would unwind past the list).
+    # v0.33.2: when the run's tracker was deleted or unlinked there is no
+    # page to open; the chip then says "Tap to switch back now" and the
+    # tap does exactly that (the same public call as Lumen's banner).
+    proc run_click {} {
+        set d [::plugins::MaintenanceTracker::run_status]
+        if {[dict get $d state] eq "none"} { return }
+        if {[::plugins::MaintenanceTracker::_run_item_ok]} {
+            ::plugins::MaintenanceTracker::open_detail [dict get $d item]
+            return
+        }
+        ::plugins::MaintenanceTracker::cancel_profile_run
+        if {[catch { refresh } err]} {
+            catch { msg "MaintenanceTracker: settings refresh failed: $err" }
+        }
+    }
+
     proc scroll_cards {delta} {
         variable card_page_size
         variable card_page
@@ -4966,6 +5645,25 @@ namespace eval ::dui::pages::MaintenanceTracker_settings {
                 [translate {Shot database unavailable. See Diagnostics.}]]
         }
         ::plugins::MaintenanceTracker::_cfg $page toolbar_status -text $status
+
+        # v0.33.0: the run status chip replaces the subtitle while a run
+        # is armed, running or stale (one line, cut to the chip's inner
+        # width in physical px).
+        set role [::plugins::MaintenanceTracker::_run_status_role]
+        if {$role ne ""} {
+            set col $L(col_$role)
+            set inner [expr {($L(content_w) - 2 * ($L(btn_h) + $L(lg) + $L(md))) * $L(v2p) - 4}]
+            ::plugins::MaintenanceTracker::_cfg $page run_line \
+                -text [::plugins::MaintenanceTracker::_fit_text \
+                    [::plugins::MaintenanceTracker::_run_status_text list] $L(font_caption) $inner] \
+                -fill $col
+            ::plugins::MaintenanceTracker::_cfg $page run_chip -fill $L(card_bg) -outline $col
+            ::plugins::MaintenanceTracker::_set_vis $page {subtitle} 0
+            ::plugins::MaintenanceTracker::_set_vis $page {run_chip run_line run_tap*} 1
+        } else {
+            ::plugins::MaintenanceTracker::_set_vis $page {run_chip run_line run_tap*} 0
+            ::plugins::MaintenanceTracker::_set_vis $page {subtitle} 1
+        }
 
         # v0.19.0: theme button face follows the current theme.
         # (dbutton -label stays a real dui call: label sub-item mapping.)
@@ -5090,6 +5788,8 @@ namespace eval ::dui::pages::MaintenanceTracker_settings {
         # queued show ran on top of the app's page and the Prev/Next
         # -state calls (normal/disabled = visible) painted this page's
         # toolbar over "Prepare to descale". A stale show only resets.
+        # v0.33.2: drop a stale switch-back whose profile is gone first.
+        ::plugins::MaintenanceTracker::_reap_stale_run
         if {![::plugins::MaintenanceTracker::_page_is_current MaintenanceTracker_settings]} { return }
         if {[catch { refresh } err]} {
             catch { msg "MaintenanceTracker: settings refresh failed: $err" }
@@ -5813,6 +6513,12 @@ namespace eval ::dui::pages::MaintenanceTracker_detail {
                 # refusals), cleared by its own 4 s timer.
                 catch { dui item config $page confirm_msg \
                     -text $::plugins::MaintenanceTracker::prof_note -fill $L(text_hi) }
+            } elseif {[::plugins::MaintenanceTracker::_run_state_for $id] ne "none"} {
+                # v0.33.0: this tracker's cleaning-profile run (green on
+                # track, amber once stale), the list chip's line.
+                catch { dui item config $page confirm_msg \
+                    -text [::plugins::MaintenanceTracker::_run_status_text detail] \
+                    -fill $L(col_[::plugins::MaintenanceTracker::_run_status_role]) }
             } else {
                 catch { dui item config $page confirm_msg -text "" }
             }
@@ -5979,6 +6685,8 @@ namespace eval ::dui::pages::MaintenanceTracker_detail {
         set ::plugins::MaintenanceTracker::detail_mode view
         set ::plugins::MaintenanceTracker::detail_target -1
         ::plugins::MaintenanceTracker::_disarm_clean
+        # v0.33.2: drop a stale switch-back whose profile is gone first.
+        ::plugins::MaintenanceTracker::_reap_stale_run
         # v0.23.1: a show hook queued before the page was left (dui runs
         # them after idle) must not repaint over the page now on screen.
         if {![::plugins::MaintenanceTracker::_page_is_current MaintenanceTracker_detail]} { return }
@@ -6814,43 +7522,72 @@ namespace eval ::dui::pages::MaintenanceTracker_steps {
         } else {
             set sub "[translate {Linked to:}] [::plugins::MaintenanceTracker::_link_text $link]"
         }
-        catch { dui item config $page steps_sub -text $sub }
+        # v0.32.0: inside a core Settings session that began with another
+        # profile, the Settings page's Cancel would put that one back
+        # (upstream de1app; _settings_cancel_would_undo). Say so first,
+        # in amber, on the one line (the link text is cut, never the note).
+        set sub_fill $L(text_mut)
+        if {$kind eq "profile" && [::plugins::MaintenanceTracker::_settings_cancel_would_undo]} {
+            set sub [::plugins::MaintenanceTracker::_fit_text \
+                [::plugins::MaintenanceTracker::_dot_join \
+                    [translate "Leave Settings with Ok to keep this profile"] $sub] \
+                $L(font_caption) [expr {$L(content_w) * $L(v2p) - 4}]]
+            set sub_fill $L(col_amber)
+        }
+        catch { dui item config $page steps_sub -text $sub -fill $sub_fill }
         _show_rows $page [::plugins::MaintenanceTracker::_item_steps $id]
         set armed [expr {$kind eq "clean" && $::plugins::MaintenanceTracker::clean_armed}]
         # v0.27.0: a pending profile run for THIS tracker owns the slot.
-        set run [expr {$kind eq "profile" && [::plugins::MaintenanceTracker::_run_pending_for $id]}]
-        if {$run} {
-            set rr [::plugins::MaintenanceTracker::_run_pending]
+        # v0.32.0: its state comes from the live loaded profile -- armed /
+        # running (this session's run: the cup hint) or stale (amber, with
+        # why; Switch back now stays) -- and none once the cleaning
+        # profile is no longer loaded.
+        set rstate none
+        if {$kind eq "profile"} {
+            set rstate [::plugins::MaintenanceTracker::_run_state_for $id]
+        }
+        set run [expr {$rstate ne "none"}]
+        set rr [::plugins::MaintenanceTracker::_run_pending]
+        if {$rstate in {armed running}} {
             # v0.31.0 (F21): the shared 12/24 h time (was always %H:%M).
-            set back_at [::plugins::MaintenanceTracker::_fmt_time \
-                [expr {[dict get $rr ts] + $::plugins::MaintenanceTracker::run_timeout_s}]]
-            if {$::plugins::MaintenanceTracker::run_started} {
+            # v0.33.2: run_status's back_at ("" once the timeout has fired
+            # and a busy machine is being waited out: no past time).
+            set back [dict get [::plugins::MaintenanceTracker::run_status] back_at]
+            if {$rstate eq "running"} {
                 set hint "[translate {Running. Your profile}] [dict get $rr prev_title] [translate {comes back when it finishes.}]"
+            } elseif {$back ne ""} {
+                set hint "[translate {Press this button on the group head to start.}] [dict get $rr prev_title] [translate {comes back after the run, or at}] [::plugins::MaintenanceTracker::_fmt_time $back]."
+            } elseif {$::plugins::MaintenanceTracker::_run_retry_id ne ""} {
+                # v0.33.3: "idle" only while a retry is really pending.
+                set hint "[translate {Press this button on the group head to start.}] [dict get $rr prev_title] [translate {comes back when the machine is idle.}]"
             } else {
-                set hint "[translate {Press this button on the group head to start.}] [dict get $rr prev_title] [translate {comes back after the run, or at}] $back_at."
+                set hint "[translate {Press this button on the group head to start.}] [dict get $rr prev_title] [translate {comes back after the run.}]"
             }
             catch { dui item config $page steps_hint -text $hint }
             catch { dui item config $page steps_msg -text "" }
             ::plugins::MaintenanceTracker::_show_ghc_cup $page steps_ghc 1 $L(tint_ok)
             catch { dui item show $page steps_hint -initial 1 }
+            _show_callout $page ok
         } else {
             ::plugins::MaintenanceTracker::_show_ghc_cup $page steps_ghc 0
             catch { dui item hide $page steps_hint -initial 1 }
-        }
-        if {$run} {
-            _show_callout $page ok
-        } elseif {$armed} {
-            catch { dui item config $page steps_msg \
-                -text [translate "Blind basket and cleaning tablet in the group head? Tap again to start the clean cycle."] \
-                -fill $L(text_hi) }
-            _show_callout $page red
-        } elseif {$::plugins::MaintenanceTracker::prof_note ne ""} {
-            catch { dui item config $page steps_msg \
-                -text $::plugins::MaintenanceTracker::prof_note -fill $L(text_hi) }
-            _show_callout $page note
-        } else {
-            catch { dui item config $page steps_msg -text "" }
-            _show_callout $page ""
+            if {$armed} {
+                catch { dui item config $page steps_msg \
+                    -text [translate "Blind basket and cleaning tablet in the group head? Tap again to start the clean cycle."] \
+                    -fill $L(text_hi) }
+                _show_callout $page red
+            } elseif {$::plugins::MaintenanceTracker::prof_note ne ""} {
+                catch { dui item config $page steps_msg \
+                    -text $::plugins::MaintenanceTracker::prof_note -fill $L(text_hi) }
+                _show_callout $page note
+            } elseif {$rstate eq "stale"} {
+                catch { dui item config $page steps_msg \
+                    -text [::plugins::MaintenanceTracker::_run_stale_text $rr] -fill $L(text_hi) }
+                _show_callout $page warn
+            } else {
+                catch { dui item config $page steps_msg -text "" }
+                _show_callout $page ""
+            }
         }
         # Relabel through the BARE dbutton tag (the wildcard form
         # silently fails on-device).
@@ -6905,11 +7642,13 @@ namespace eval ::dui::pages::MaintenanceTracker_steps {
 
     # v0.29.1: the message callout -- ok (green tint, the run hint), red
     # (red tint, the armed Clean), note (plain card) or "" (hidden).
+    # v0.32.0: warn (amber tint, a stale run's Switch back now line).
     proc _show_callout {page kind} {
         upvar #0 ::plugins::MaintenanceTracker::L L
         switch -- $kind {
             ok   { set f $L(tint_ok) ;  set o $L(col_ok) }
             red  { set f $L(tint_red) ; set o $L(col_red) }
+            warn { set f $L(tint_amber) ; set o $L(col_amber) }
             note { set f $L(card_bg) ;  set o $L(card_outline) }
             default {
                 catch { dui item hide $page steps_call -initial 1 }
@@ -6948,8 +7687,9 @@ namespace eval ::dui::pages::MaintenanceTracker_steps {
         switch -- [lindex [::plugins::MaintenanceTracker::_item_link $id] 0] {
             profile {
                 # v0.27.0: Start (remember, switch, switch back later) or,
-                # while that run is pending, Switch back now.
-                if {[::plugins::MaintenanceTracker::_run_pending_for $id]} {
+                # while that run is pending, Switch back now (v0.32.0: the
+                # same _run_state the label reads).
+                if {[::plugins::MaintenanceTracker::_run_state_for $id] ne "none"} {
                     ::plugins::MaintenanceTracker::cancel_profile_run
                 } else {
                     ::plugins::MaintenanceTracker::start_profile_run $id
@@ -6974,6 +7714,8 @@ namespace eval ::dui::pages::MaintenanceTracker_steps {
     proc show {page_to_hide page_to_show} {
         # Stuck-flag rule: no armed Clean survives a page switch.
         ::plugins::MaintenanceTracker::_disarm_clean
+        # v0.33.2: drop a stale switch-back whose profile is gone first.
+        ::plugins::MaintenanceTracker::_reap_stale_run
         if {![::plugins::MaintenanceTracker::_page_is_current MaintenanceTracker_steps]} { return }
         if {[catch { refresh } err]} {
             catch { msg "MaintenanceTracker: steps refresh failed: $err" }
@@ -7367,9 +8109,16 @@ namespace eval ::dui::pages::MaintenanceTracker_diagnostics {
             set v_counted "$diag(total_counted) / $diag(total_excluded)"
         }
 
+        # v0.33.1 (pass 41): the label names where the path came from
+        # (sdb_path); the value stays the bare path.
+        set db_label [translate "Database file"]
+        if {[info exists diag(sdb_source)] && $diag(sdb_source) ne ""} {
+            append db_label " ($diag(sdb_source))"
+        }
+
         set i 0
         _set_row $page $i [translate "Plugin version"] $::plugins::MaintenanceTracker::version; incr i
-        _set_row $page $i [translate "Database file"] $diag(sdb_path); incr i
+        _set_row $page $i $db_label $diag(sdb_path); incr i
         _set_row $page $i [translate "Database open"] $open_txt; incr i
         _set_row $page $i [translate "Detected shot table"] $v_table; incr i
         _set_row $page $i [translate "Clock column"] $col_clock; incr i

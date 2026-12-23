@@ -1,7 +1,7 @@
 # Bean Scanner
 
 **Photograph the coffee bag. Claude or GPT reads the label and fills DYE's next shot after you confirm.**
-Version 0.12.1 · a plugin for the Decent DE1app · by Blastize
+Version 0.14.0 · a plugin for the Decent DE1app · by Blastize
 
 ![The camera page: shutter circle, flash, flip camera, trash and Send](docs/camera.jpg)
 
@@ -9,7 +9,7 @@ Version 0.12.1 · a plugin for the Decent DE1app · by Blastize
 
 ![The settings page: scan buttons, AI provider and model, camera and capture size](docs/settings-page.png)
 
-**Settings.** Scan, reuse the latest photo or reopen the last result. Choose Claude or GPT and the model (Change cycles Claude Opus 5.5, Sonnet 5.5 and Haiku 4.5), set your API key, pick the camera and capture size. Light and dark palette; every caption, label and value in both meets WCAG AA contrast. New in 0.11.0: text at its full design size, every button darkens the moment your finger lands, and the main action on a page (Scan Bean Bag, Accept) is green.
+**Settings.** Scan, reuse the latest photo (shown first, sent only when you tap Send) or reopen the last result. Choose Claude or GPT and the model (for Claude: "Latest Opus", which follows Anthropic's newest Opus by itself, or one of the current models from Anthropic's own list), set your API key, pick the camera and capture size. Light and dark palette; every caption, label and value in both meets WCAG AA contrast. New in 0.11.0: text at its full design size, every button darkens the moment your finger lands, and the main action on a page (Scan Bean Bag, Accept) is green.
 
 ## Recommended: the Lumen skin
 
@@ -95,7 +95,10 @@ and spends your money:
    images plus a short reply — still a fraction of a cent — but each photo
    you add makes the request a little larger, and it is billed to you.
 3. **The API key is stored in plaintext on the tablet**, either in a text file
-   in this folder or in the plugin's settings file. A DE1 tablet is usually a
+   in the plugin's data folder or in the plugin's settings file (Tcl has no
+   key store; the app keeps its Visualizer password the same way). The plugin
+   never writes the key to the log, a toast or the Diagnostics page, and it
+   redacts API error text in case a server echoes a key back. A DE1 tablet is usually a
    shared kitchen or café appliance. Treat the key accordingly, and use a key
    scoped to just this purpose if your provider supports it.
 
@@ -117,14 +120,29 @@ with pay-as-you-go credit at
 
 Two ways to supply it:
 
-1. **A file next to the plugin** (recommended) —
+1. **A file in the plugin's data folder** (recommended): on Android
    `de1plus/plugins/BeanScanner/api_key_anthropic.txt` or
    `api_key_openai.txt`. Far easier than typing 100+ characters on a tablet.
+   The plugin looks in the folder the app keeps the plugin's settings in
+   (`[data_directory]/plugins/BeanScanner` on current app versions,
+   `[homedir]/plugins/BeanScanner` on 1.46.x; on Android both are the same
+   folder as the plugin's code). **Diagnostics** shows the exact path.
 2. **Settings → API key**, and type it in. The entry sits in the top half of
    the screen so the Android keyboard doesn't cover it.
 
 The settings entry wins when both exist. Key files are gitignored and are
-never uploaded anywhere except to the provider you selected.
+never uploaded anywhere except to the provider you selected. Since 0.12.3
+the plugin's status line, its error messages (log, toast and screen), the
+stored API reply and the Diagnostics page are redacted before they are shown
+or logged, and since 0.13.2 the redaction runs before any text is shortened:
+a configured key becomes `<key>`, and anything shaped like an API key
+(`sk-` plus 12 or more key characters, which includes the masked fragment
+OpenAI echoes back on a wrong key) becomes `sk-<redacted>`. That can also
+blank a hyphenated word, such as a roaster called "Whisk-and-Kettle-Roasters"
+("Whisk-<redacted>"), in an error message: better too much than a missed key.
+A key file saved with a BOM (Windows Notepad) or with stray spaces around the
+key, including Unicode spaces copied from a web page, works; an empty or
+unreadable one shows as "File empty" in Settings.
 
 ## Install
 
@@ -147,7 +165,7 @@ Settings → App → Extensions.
 | Setting | What it does |
 |---|---|
 | Provider | Anthropic or OpenAI. Each keeps its own model name and key. |
-| Model | The model sent to the provider; Change cycles Claude Opus 5.5 (default), Sonnet 5.5 and Haiku 4.5. GPT uses gpt-4o. |
+| Model | The model sent to the provider. For Anthropic, Change cycles **Latest Opus** (auto, the default on a new install) and then the current Claude models that read images: the newest two each of Opus, Sonnet, Haiku and Fable, as Anthropic lists them. Latest Opus always sends the newest Opus in that list, so a new Opus is used without a plugin update; Diagnostics shows the exact model id. The list is fetched from Anthropic with your key when you open Settings or a scan page (at most every 10 minutes from Settings, once a day otherwise) and is kept on the tablet, so it works offline; until the first fetch the choices are Opus 5.5, Sonnet 5.5 and Haiku 4.5, and Latest Opus means Opus 5.5. **Updating from 0.13.x:** your saved model (Opus 5.5 unless you changed it) is kept; tap Change until the row reads Latest Opus to follow new models. If Anthropic refuses the newest model for your account (for example an organisation with zero data retention), pick a specific model instead. GPT uses gpt-4o. |
 | API key | Opens the key entry page for the selected provider. |
 | Camera | Front / Back / Auto. Front is the default (the tablet faces you). |
 | Capture size | 640x480 up to 2048x1536. Bigger reads small print better but uploads slower. |
@@ -191,7 +209,12 @@ build can't drive the camera directly. Use the fallback instead:
 
 * Take the photo with the tablet's own camera app.
 * Back in Bean Scanner, tap **Use Latest Photo** — it picks the newest JPEG
-  from the import folder (default `/sdcard/DCIM/Camera`).
+  from the import folder (default `/sdcard/DCIM/Camera`) and shows it, with
+  its file name, time and size. Nothing is uploaded until you tap **Send**
+  there, and what is sent is exactly the photo shown; **Cancel** sends
+  nothing. **Send** only becomes active once the photo is on screen, and a
+  photo that can't be shown can't be sent from this page. If the newest
+  photo isn't the bag, take the bag photo again first.
 
 ## For skin authors
 
@@ -226,8 +249,24 @@ Only DYE's next-shot definition, through DYE's own
 * The camera is released whenever the capture page goes away, including when
   a flush, rinse or steam screen interrupts it.
 * The photos are sent only to the provider you selected, and only when you
-  press Send (or Use Latest Photo). The plugin holds them in memory just
+  press Send: on the camera page, or on the Use Latest Photo page, which
+  shows the photo first (since 0.13.0). The plugin holds them in memory just
   until the scan succeeds and never writes them to disk.
+* Network: Bean Scanner connects only to `api.anthropic.com` or
+  `api.openai.com`, over its own private URL scheme (`bsapi://`). Each
+  connection checks the server's certificate chain against the app's own
+  certificate list (`allcerts.pem`, the same check the app uses for its
+  https), names the host it wants (SNI) and accepts TLS 1.2 or newer only.
+  When the secure connection fails, the error names the reason (for
+  example "certificate verify failed"). Since 0.12.2 the plugin never
+  registers, changes or removes the app's https handler and never changes
+  the tls package's defaults, so other plugins' https requests are not
+  affected. If the certificate list is missing, nothing is sent.
+* Since 0.14.0 the plugin also asks Anthropic which models exist
+  (`GET /v1/models` on `api.anthropic.com`, same connection rules, your key
+  in a request header). That request carries no photo and no bean or shot
+  data. It is only made while Anthropic is the selected provider and a key
+  is set, and a failed request changes nothing.
 
 ## Tested on
 

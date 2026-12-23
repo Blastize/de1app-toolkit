@@ -31,7 +31,18 @@
 # An API key is required (a ChatGPT or Claude subscription is NOT API access;
 # create a key with pay-as-you-go credit at platform.openai.com or
 # console.anthropic.com). The key can be typed in the settings page or placed
-# in a file next to this manifest (api_key_anthropic.txt / api_key_openai.txt).
+# in a file in the plugin's data folder, the folder the app keeps this
+# plugin's settings.tdb in (api_key_anthropic.txt / api_key_openai.txt; on
+# Android that is this folder). It is stored in plaintext. The plugin's
+# status and error texts and the Diagnostics page are redacted before they
+# are shown or logged, and the key itself is never logged.
+#
+# Network: HTTPS to api.anthropic.com or api.openai.com only, through a
+# private bsapi:// URL scheme with the app's certificate check (allcerts.pem)
+# and per-connection SNI. The app's https handler and tls defaults are never
+# registered, changed or removed. Besides the scan, the plugin asks Anthropic
+# for its list of models (GET /v1/models, no user data) so that new models can
+# be chosen, or followed automatically, without a plugin update.
 #
 # Install path:  de1plus/plugins/BeanScanner/
 #
@@ -43,9 +54,9 @@ set plugin_name "BeanScanner"
 namespace eval ::plugins::BeanScanner {
     variable author      "Blastize"
     variable contact     "https://github.com/Blastize/de1app-plugin-BeanScanner"
-    variable version     "0.12.1"
+    variable version     "0.14.0"
     variable name        "Bean Scanner"
-    variable description "Photograph a bean bag, an AI vision model reads it, and the details go into DYE's next shot after you confirm. Requires DYE and an API key."
+    variable description "Photograph a bean bag; the photo goes to Anthropic or OpenAI with your own API key, and the details fill DYE's next shot after you confirm. Needs DYE."
 
     # ---- Defaults ----
     # Set each key only if missing: the plugin framework may already have
@@ -53,7 +64,7 @@ namespace eval ::plugins::BeanScanner {
     variable settings
     foreach {__k __v} {
         provider            anthropic
-        model_anthropic     claude-opus-5-5
+        model_anthropic     auto
         model_openai        gpt-4o
         api_key_anthropic   {}
         api_key_openai      {}
@@ -111,13 +122,30 @@ namespace eval ::plugins::BeanScanner {
         have_result 0
     }
 
+    # Use Latest Photo preview (v0.13.0): the file shown on the import page
+    # and its bytes, runtime only; gen invalidates a queued fill on leave;
+    # ready = the preview has been on screen, so Send may upload (v0.13.3);
+    # shown = the preview photo was read back from the page's image item
+    # (v0.13.4). Send needs both.
+    variable import
+    array set import {dir {} path {} mtime 0 size 0 bytes {} photo {} gen 0 ready 0 shown 0}
+
     variable last_error   ""
     variable last_raw     ""
     variable last_http    ""
+    variable https_before ""         ;# app https handler when the last request started
+    variable https_check  ""         ;# yes/no: unchanged by the last request
+    variable api_hosts    {api.anthropic.com api.openai.com}  ;# all bsapi:// may reach
+    # v0.14.0: Anthropic model-list fetch (runtime only; the list itself is
+    # cached in settings(models_anthropic) / settings(models_anthropic_at)).
+    variable models_fetch
+    array set models_fetch {busy 0 tried 0 status {}}
     variable _settings_return_page ""
     variable dye_ready    0
 
-    # Directory this manifest lives in (used to load the implementation).
+    # Directory this manifest lives in, used to load the implementation.
+    # The key file is resolved from the data root instead (_data_dir); on
+    # Android today both are this same folder.
     variable plugin_dir [file dirname [info script]]
 }
 

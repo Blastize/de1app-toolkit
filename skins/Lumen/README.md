@@ -1,7 +1,7 @@
 # Lumen
 
 **A glass dashboard home screen for the Decent DE1: grind recommendation, last shot, shot graph and next-shot beans, without opening Settings.**
-Version 0.62.1 · a skin for the Decent DE1app · by Blastize
+Version 0.68.0 · a skin for the Decent DE1app · by Blastize
 
 ![The Lumen home screen in a custom theme: grind tile, last shot, live graph, next-shot strip, and the taskbar with three favorite profile names, the loaded one glowing](docs/home_custom_theme.png)
 
@@ -13,7 +13,7 @@ Version 0.62.1 · a skin for the Decent DE1app · by Blastize
 
 ![A red banner over the graph card: CLEANING PROFILE LOADED, Cleaning/Forward Flush x5; Gentle and sweet comes back at 18:31, tap to switch back now](docs/cleaning_banner.png)
 
-**Never brew on the cleaning profile.** While a cleaning profile is loaded, a red banner says so. After Maintenance Tracker's Start it also says when your espresso profile comes back, and one tap brings it back now.
+**Never brew on the cleaning profile.** While a cleaning profile is loaded, a red banner says so. After Maintenance Tracker's Start it also says when your espresso profile comes back, and one tap brings it back now. If it did not come back on its own (the app restarted mid-clean, say), the banner says so, and the same tap brings it back. If Maintenance Tracker refuses the tap (unsaved changes to the profile, say), the banner says why.
 
 ![Grind Advisor's after-shot popup on Lumen's glass, in the theme's colours](docs/glass_popup.png)
 
@@ -41,7 +41,7 @@ Copy the folder to `de1plus/skins/Lumen/`, restart the app, pick **Lumen** under
 
 ## Safety
 
-Lumen writes only the app's own settings through the app's own calls (temperatures, volumes, its theme and favorite slots). It never touches shot files or the shot database and never starts a flow on its own.
+Lumen writes only the app's own settings through the app's own calls (temperatures, volumes, its theme and favorite slots), plus, on a custom theme, the backgrounds it paints, kept in its own cache in the app's data folder (`skin_settings/Lumen/cache/`). It never touches shot files or the shot database and never starts a flow on its own.
 
 <details>
 <summary><b>Full reference and version notes</b></summary>
@@ -56,9 +56,189 @@ shot — all reachable without going into Settings. It is built to work with
 GrindAdvisor, DYE, Bean Scanner, ShotHistoryEditor, MaintenanceTracker
 and SDB.
 
-**Version 0.62.1 — every page built, baked and running on the tablet.**
+**Version 0.68.0 — every page built, baked and running on the tablet.**
 
-New in 0.62.1: **Sleep is the power symbol, and the words read one way.**
+New in 0.68.0: **the grind follows the bag.** When you step through your
+bags with the bag arrows, the next-shot GRIND is set to the number the
+grind tile shows for the bag you land on: its recommended grind, or its
+starting estimate when the bag has no shots yet. A bag with no number
+("--") leaves the grind as it was. You can still change it with + and -
+afterwards; it is only set again the next time you change bags with the
+arrows. Needs Grind Advisor.
+
+Earlier, 0.67.0: **tap the weight to tare.** With your scale connected and
+its weight showing on the home screen, tap the weight box: the scale goes
+to zero and a short "Tare" note appears. Two quick taps count as one. With
+no scale connected the same tap still reconnects it, as before. It never
+tares while water is flowing (the app tares on its own before a shot).
+
+Earlier, 0.66.0: **a step for dose and yield too.** DOSE and YIELD now have
+their own **Step 0.1** link at the right of the label, just like GRIND:
+tap it for 0.5 or 1.0. Each of the three keeps its own step, so you can
+move the grind in halves, the dose in tenths and the yield in whole
+grams. As with the grind, a 0.5 step first rounds to the half (a dose of
+18.2 goes to 18.5 or 18.0), then moves in halves.
+
+Earlier, 0.65.0: **smoother grind, dose and yield buttons.** A tap is
+exactly one step, and the number changes the moment your finger lands,
+instead of up to a fifth of a second later. Hold a button to keep going:
+after a short pause it repeats and speeds up, and it stops as soon as you
+lift. Quick taps no longer jump to bigger steps on their own. The new
+values are saved once you stop, not on every tap, which was what made
+fast tapping stutter. And the grind's step is yours to choose: tap
+**Step 0.1** beside the GRIND label for 0.5 or 1.0 (handy for grinders
+with half or whole clicks). With 0.5, a grind of 15.1 goes to 15.5 or
+15.0 first, then moves in halves.
+
+Earlier, 0.64.9: **two small fixes.** A number that reads as infinite (a
+broken value in a shot or a bag) now reads as no value instead of
+putting an error in the log. And the cleaning banner forgets Maintenance Tracker's
+last answer whenever a profile is actually loaded, wherever you load it,
+so going to another profile and back to the same cleaning profile from
+Settings no longer brings an old "Not switched back" line back.
+
+Earlier, 0.64.8: **no stale errors left behind for the app's log.** The
+home screen reads the machine's state five times a second, and some of
+it is routinely missing — the water level's last contact before the
+machine has ever connected, the steam, water and flush timers after a
+shot. Lumen used to try each read and quietly swallow the failure, which
+left an old error message lying around that the app could later print
+as a confusing "BLE error info" line. It now checks first, so the home
+screen's regular reads leave none behind (tested in six machine states,
+from never connected to after a shot). The screen looks the same.
+
+Earlier, 0.64.7: **the cleaning banner forgets an old answer.** When
+Maintenance Tracker turned down a tap on the banner, its "Not switched
+back" line could come back on a cleaning profile you loaded much later,
+or show a later run's refusal as the answer to the old tap. Lumen now
+drops that answer as soon as the banner goes away, and never shows it on
+a different cleaning profile.
+
+Earlier, 0.64.6: **quieter with the plugins and the Auto theme.** If you
+use Dark or Light and your saved custom colours are an Auto set, opening
+the theme picker no longer looks up sunrise and sunset; that happens only
+when you tap Auto, or press Done on an Auto set. DYE's next-shot values
+count only once DYE has really started, so values it left behind are
+never shown or changed. If Grind Advisor or Maintenance Tracker fails
+while the home screen asks it for the grind tile or the maintenance dot,
+the log now says so once (it used to say so five times a second, or not
+at all), and an answer Lumen cannot read is simply ignored.
+
+Earlier, 0.64.5: **the cleaning banner says when the switch-back is
+refused.** With Maintenance Tracker 0.33.2 or newer, a tap on the banner
+that Maintenance Tracker turns down — the profile has unsaved changes,
+say, or the machine stayed busy for ten minutes — no longer looks like
+nothing happened: the banner reads "Not switched back: unsaved profile
+edits · Tap to try again" until the run or Maintenance Tracker's answer
+changes. If your profile could not be loaded at all, it says so and asks
+you to pick your profile. Older Maintenance Tracker versions show the
+banner as before.
+
+Earlier, 0.64.4: **nothing reaches a plugin that is switched off.** The app
+loads the code of every installed plugin, even the ones you have not
+turned on, so "installed" is not "running". Lumen now asks the app whether
+each plugin is actually on before it talks to it: Grind Advisor's tile and
+estimate, Maintenance Tracker's dot and cleaning banner, DYE's next-shot
+values, Bean Scanner, Shot History Editor and Drink Menu. A plugin that is
+off when the app starts shows nothing on Lumen, and tapping its button
+does nothing (the app's log says it is not loaded). One you switch off in
+Extensions keeps running until the app restarts, and Lumen follows it. The
+cleaning banner never names a switch-back time that has already passed, and
+its tap does nothing while Maintenance Tracker is off. Opening the theme
+picker with a Dark or Light set saved no longer looks up sunrise and
+sunset (with an Auto set saved it still did until 0.64.6). And if you turn
+SDB on while the app runs, the bag dots follow its next shot save without a
+restart.
+
+Earlier, 0.64.3: documentation only. The safety notes now say exactly who
+writes what: Lumen writes only its custom-theme cache; the app's own image
+code still saves rescaled copies of Lumen's shipped art into the skin's
+screen-size folder, as it does for every skin.
+
+Earlier, 0.64.2: **quiet with the plugins you don't use.** Lumen now looks
+up sunrise and sunset only if you use the Auto theme, and asks the
+tablet for its location only on a real Android tablet. It prepares DYE's
+theme only when DYE is installed. It reads your bean bags from SDB, and
+refreshes DYE's next-shot summary, only when that plugin is turned on
+(a new app install has SDB but leaves it off), so nothing logs an error
+when they are missing or switched off. The app build no longer ships
+the 1340x800 copies of the backgrounds: app updates clear that folder on
+1340x800 tablets anyway, and the app rebuilds it from the 2560x1600 art
+on first use (that is how the app's image code works, and it has done so
+for other skins on my tablet; not yet watched with Lumen).
+
+Earlier, 0.64.1: **the cleaning banner never names a time that has gone.**
+Since Maintenance Tracker 0.32.0, a cleaning run left loaded by an app
+restart (or one Maintenance Tracker could not safely switch back from)
+stays loaded until you switch back yourself, but the banner still said
+"Gentle and sweet comes back at 12:29 AM" long after 12:29. With
+Maintenance Tracker 0.33.0 or newer the banner now asks Maintenance
+Tracker where the run stands: before the run it says when your profile
+comes back, during the run "comes back after the run", and once it will
+not come back by itself, "Gentle and sweet did not come back · Tap to
+switch back now". The tap works as before. With an older Maintenance
+Tracker nothing changes.
+
+Earlier, 0.64.0: **your custom theme's backgrounds live in the app's data
+folder.** The backgrounds Lumen paints for a custom theme, and their
+stamp, now go to `skin_settings/Lumen/cache/<width>x<height>/` in the
+app's data folder instead of the skin's own folder, which newer app
+builds keep read-only. After updating, a custom theme is painted once
+more at the first start (7 to 18 seconds; the other half of an Auto set
+at its first switch), then never again until you change its colours.
+The copies older versions left in the skin folder are simply not used
+any more. Shot history is read through the app's data folder too. And if
+an app update clears the skin's screen-size folder, Grind Advisor's glass
+popup now rebuilds its glass on the first open instead of turning opaque;
+on a 1280x800 tablet the popup now gets glass on Dark and Light as well
+(both worked out from the app's code and checked offline, not yet seen
+on a tablet).
+
+Earlier, 0.63.2: **ready to ship with the app.** Lumen now has a
+`filelist.txt`, the list the de1app build uses to pick which skin files go
+into the app: the skin code, the sunrise table, the pre-drawn backgrounds
+for 1340x800 and 2560x1600, the skin-picker icons, and the Inter fonts
+with their licence. Docs, screenshots and dev tools stay out. The number
+font, Noto Sans Mono, now comes from the copy the app already ships with
+its Streamline skin (the same file, byte for byte), so the app carries it
+once; Lumen's own copy is only a fallback for hand installs. Nothing looks
+different.
+
+Earlier, 0.63.1: **a new bag's starting estimate follows its notes.** Grind
+Advisor 3.28.0 could start a new bag from your bags of the same origin when
+the bag's notes named its country, and the grind tile now picks up a notes
+change on the next screen refresh, as Grind Advisor's popup does. Grind
+Advisor 3.29.0 dropped the origin step again, so today the notes do not
+move the start; the tile still refreshes when they change, which costs
+nothing.
+
+Earlier, 0.63.0: **a new bag's starting estimate follows a grinder
+recalibration, and shows its likely range.** Grind Advisor 3.26.0 keeps a
+log of grinder recalibrations (Advanced > Shot data > Grinder recalibrated)
+and puts every older bag on today's dial before it suggests where a new bag
+should start. Until now the grind tile kept the start it had worked out
+before you saved or removed an entry there, up to the next bag change or
+app restart; it now picks up the new start on the next screen refresh. The
+tile's bottom line names the range the start is likely to fall in, where
+it came from: "Likely 7.1 to 9.7 · this profile (6 bags)". With an older
+Grind Advisor it still reads "Starting estimate: ...". When Grind Advisor
+cannot give a start because a recalibration's size is unknown, the line
+reads "Start unknown: grinder recalibrated"; tap the tile for Grind
+Advisor's full note and what to do about it. The tile never calls an
+estimate "Recommended".
+
+Earlier, 0.62.2: **the bag arrows switch the bag, or say they could not.**
+If you put a bag's newest shot in the Shot History Editor's trash, the
+arrows on the next-shot strip could no longer move onto that bag: the chart
+showed the bag, but the bean name, the dots and the grind tile stayed on the
+old one, and a shot pulled then was saved under the wrong bean. The arrows
+now take each bag from its newest shot that is still in history (a real
+espresso when there is one; a bag that only has cleaning runs or short
+shots stays reachable). A switch is reported only when the next-shot bean
+really changed. If it did not, nothing moves and the log says why. The
+chart then shows the same shot the bean came from.
+
+Earlier, 0.62.1: **Sleep is the power symbol, and the words read one way.**
 The taskbar's sleep button (far left, same place, same tap) now shows the
 standard power symbol instead of the moon, which the plugins use for their
 dark theme. Everything Lumen writes follows the toolkit's one copy style: a
@@ -290,7 +470,7 @@ backdrop and let the shadow do the separating.
 | Taskbar (top) | Live clock over the date, and the water left in the tank in mL — amber under 300 ml, blank when no machine is connected | The five icons: power symbol (far left, alone) = sleep; at the right, mug = Drink Menu, wrench = MaintenanceTracker's card list, gear = Lumen settings, DE1 side view = the stock app settings |
 | Favorite profiles (taskbar, three slots across the middle) | Each slot shows its profile's name, centred and cut with an ellipsis when long: a dim `+` is an empty slot, grey is a set one, and the loaded profile's slot reads in crema over a soft crema halo | Tap an empty slot to store the profile loaded now; tap a set slot to load its profile (refused while the machine is running). Put your backflush profile in one and a cleaning run is one tap plus the GHC button. "Clear favorite profiles" on the Lumen settings page empties all three, with six seconds to undo |
 | Maintenance dot (at the wrench) | Amber when a maintenance item is due soon, red when one is overdue — driven by the MaintenanceTracker plugin's status; blank when all is well or the plugin is absent | — |
-| Cleaning banner (top of the graph card, 0.58.0) | A red strip while a cleaning profile is loaded: "CLEANING PROFILE LOADED" and its name, plus which espresso profile comes back and when (after Maintenance Tracker's Start), or "Pick your espresso profile before brewing" | While Maintenance Tracker holds a switch-back: switch back to the espresso profile now |
+| Cleaning banner (top of the graph card, 0.58.0) | A red strip while a cleaning profile is loaded: "CLEANING PROFILE LOADED" and its name, plus which espresso profile comes back and when (after Maintenance Tracker's Start), that it "did not come back" when Maintenance Tracker 0.33.0+ says it will not switch back by itself (0.64.1), or "Pick your espresso profile before brewing" | While Maintenance Tracker holds a switch-back: switch back to the espresso profile now |
 | Grind | NEXT GRIND: GrindAdvisor's next setting for the loaded bag, the move in words ("finer by 0.5"), one plain line on why ("15.5 s, target 28 s: go finer"), how sure it is in the chip (Low / Medium / High / Very high), and the shots it stands on ("4 of 5 shots on this bag", with a green or amber dot for high or low confidence). A bag with no shots yet shows the **starting estimate** instead (GrindAdvisor 3.13.0): STARTING ESTIMATE header, `~` before the number, and which bags it was borrowed from | Opens GrindAdvisor's settings (target time, rounding, history) |
 | Shot analysis (on the grind tile) | — | Opens GrindAdvisor's result popup |
 | Curve (on the grind tile) | — | Opens GrindAdvisor's Calibration Curve directly |
@@ -300,8 +480,8 @@ backdrop and let the shadow do the separating.
 | Next shot | The profile, the roaster, the bean, and its tasting notes | PROFILE row opens the app's profile chooser |
 | ◀ ▶ (next-shot card) | The bag being cycled, with a dot per reachable bag beside Edit — filled for the one loaded, leftmost the most recent | Steps through your recently used beans; the grind tile, chart and LAST SHOT card all switch to that bag (0.30.0). It does not wrap: at the newest or oldest bag, that direction stops |
 | Edit | — | Opens DYE's next-shot editor |
-| − value + steppers | GRIND, DOSE, YIELD — the live value sits between the pills, with the derived ratio under the yield | Each tap ±0.1; drumming rapidly (3+ taps a second) escalates to ±0.5 then ±1.0. Any measured pace stays at ±0.1 (0.28.1) |
-| Scale readout | Live weight, or `Connecting` (then `Tap to retry` after 30 s) / `Connect` / `no scale` | Forces a scale reconnect |
+| − value + steppers | GRIND, DOSE, YIELD — the live value sits between the pills, with the derived ratio under the yield | Each tap one step, the group's own Step link (0.1 / 0.5 / 1.0; grind 0.65.0, dose and yield 0.66.0); hold to repeat, faster the longer you hold (0.65.0) |
+| Scale readout | Live weight, or `Connecting` (then `Tap to retry` after 30 s) / `Connect` / `no scale` | Tares a connected scale; otherwise forces a reconnect |
 | Set dose | — | Stores the current scale weight as the dose |
 | Scan bag | — | Bean Scanner |
 
@@ -369,8 +549,15 @@ did not save one.
 
 Inter for UI text, NotoSansMono for every number — doses, yields, times and
 grind settings line up in columns, and a proportional face makes those
-columns ragged. Both families ship in `fonts/` and are already proven on this
-tablet.
+columns ragged.
+
+Where each font comes from (0.63.2): Inter from Lumen's own `fonts/`
+(shipped with its OFL licence), else from `skins/Streamline/`. Noto Sans
+Mono from `skins/Streamline/`, which every de1app build ships, else from
+Lumen's own `fonts/` (kept in this repository for hand installs, not in
+`filelist.txt`). A file is offered to the app's font loader only if it
+exists, and one log line says where each face came from (`Lumen: fonts:
+...`).
 
 The skin does not use the app's `load_font`, because that hands a *positive*
 (point) size to `font create`, scaled by `::settings(default_font_calibration)`
@@ -391,6 +578,19 @@ Copy the `Lumen` folder to `de1plus/skins/` on the tablet, so you end up with:
 de1plus/skins/Lumen/skin.tcl
 de1plus/skins/Lumen/fonts/
 ```
+
+Inside the app (the de1app build), Lumen ships exactly the files listed in
+`filelist.txt`: `skin.tcl`, `sun_zones.txt`, the skin-picker icon in
+`1280x800/`, the icon and backgrounds in `2560x1600/`, and `fonts/Inter-*`
+with `Inter-LICENSE.txt` (22 files). Other screen sizes, 1340x800 included,
+get the backgrounds rescaled from 2560x1600 by the app on first use
+(0.64.2: an app update deletes non-standard size folders, so shipping them
+only cost downloads; the `1340x800/` copies stay in this repository for
+hand installs). Known limit: the app never refreshes a rescaled copy, and
+it never clears `1280x800/`, so on a 1280x800 tablet the backgrounds keep
+the look of the Lumen version that first drew them until that folder's
+`lumen_*.png` files are deleted by hand. Lumen is GPL-3.0-or-later
+(`LICENSE` here; an SPDX line in `skin.tcl`).
 
 Then pick it in **Settings → Tablet → (skin list)**.
 
@@ -451,10 +651,13 @@ lightness, and only as far as the surface it sits on needs for 4.5:1
 pre-rendered for arbitrary colours, so at the first launch after a change
 the skin paints them in
 pure Tcl — the gradient, every panel and pill with a soft shadow, the
-bloom — and writes `lumen_<page>_custom.png` next to the baked images,
-with a `lumen_custom.sig` stamp so unchanged colours draw nothing. If
+bloom — and writes `lumen_<page>_custom.png` into
+`skin_settings/Lumen/cache/<width>x<height>/` in the app's data folder
+(since 0.64.0; next to the baked images before), with a `lumen_custom.sig`
+stamp so unchanged colours draw nothing. If
 painting fails, the pages fall back to flat colour with vector panels.
-Grind Advisor's glass popup stays opaque under Custom.
+Since 0.49.0 it also paints the frosted glass Grind Advisor's popups float
+on, so they keep the glass look under Custom too.
 
 The Lumen settings page carries the **machine column** on the left: Brew
 temperature (±0.5°C), Steam, Flush time (±1 s) and Hot Water, each with the
@@ -528,7 +731,8 @@ screen before your finger lifts (0.47.0). The picker's **Auto** base
 `lumen_custom_base` = auto; since 0.59.0 light from sunrise to sunset
 (`::lumen::sun`: the time zone's reference point from `sun_zones.txt`,
 IANA zone.tab, else Android location held in memory; NOAA solar
-formulas), with `lumen_auto_light_from` / `lumen_auto_dark_from`
+formulas; since 0.64.2 looked up only while Auto is in use, and the
+location only on a real Android tablet), with `lumen_auto_light_from` / `lumen_auto_dark_from`
 (minutes past midnight) only as the fallback; both halves are drawn
 (`_custom` and `_customl` files) and a minute tick swaps them on the
 home or saver page while the machine is idle. Every item a Lumen helper
@@ -565,7 +769,8 @@ it hardcodes a coordinate.
 ## Safety
 
 No database is opened, and no file in `history/` or `history_v2/` is
-written, renamed or deleted. Shot files in `history/` are **read**, one at
+written, renamed or deleted. Shot files in `history/` (in the app's data
+folder since 0.64.0) are **read**, one at
 a time and only when the home page selects a shot to show (startup, a bag
 cycle, a Shot History Editor change, the end of a cleaning run) — never on
 the refresh tick. Which files to try comes from SDB's public read API when
@@ -578,7 +783,9 @@ clamps its value. Three groups:
 
 * **Preferences:** `lumen_theme` (theme), `lumen_bag_count` (bag cycler
   depth), `lumen_time_format` / `lumen_date_format` (taskbar clock),
-  `lumen_water_low_ml` (amber threshold, 100–800), the custom theme's
+  `lumen_water_low_ml` (amber threshold, 100–800), `lumen_grind_step` /
+  `lumen_dose_step` / `lumen_yield_step` (each stepper's step, 0.1 / 0.5 /
+  1.0; grind 0.65.0, dose and yield 0.66.0), the custom theme's
   `lumen_custom_base` / `_bh` / `_bs` / `_ah` / `_as` (picker Done only),
   and `lumen_fav_profiles` (the three favorite slots: a tap on an empty
   slot stores the loaded profile's filename and title; the settings
@@ -591,9 +798,18 @@ clamps its value. Three groups:
   DrinkMenu and DYE make), then `save_settings` + `save_settings_to_de1`
   a second later. Refused while the machine is running. It never starts
   a flow: the GHC does.
-* **Files:** the custom theme writes `lumen_<page>_custom.png` and
-  `lumen_custom.sig` into `skins/Lumen/<width>x<height>/` — its own
-  folder, nothing else.
+* **Files:** the custom theme writes `lumen_<page>_custom.png`,
+  `lumen_custom.sig` and, while painting, a `lumen_custom.baking` marker
+  (`_customl` for an Auto set's light half) into
+  `skin_settings/Lumen/cache/<width>x<height>/` under the app's data
+  folder (`[data_directory]`; `[homedir]` on apps that predate it, the
+  same folder on Android) — nothing else; Lumen itself never writes inside
+  the skin folder (0.64.0). Deleting that cache only makes Lumen paint it
+  again. The app's own image code does write there, as for every skin:
+  shipped art missing at your screen size (page backgrounds, the Dark /
+  Light glass) is rescaled from `2560x1600/` and saved in
+  `skins/Lumen/<width>x<height>/` (on newer apps: the same path under the
+  data folder, which is that very folder while the two are one).
   Since 0.36.0 the chart is always smooth with stage lines shown —
   `live_graph_smoothing_technique` and `lumen_chart_stages` are no
   longer read or written.
@@ -603,7 +819,9 @@ clamps its value. Three groups:
   `final_desired_shot_weight_advanced` (yield and ratio steppers, 0..200).
   With DYE loaded, its staged `next_grinder_setting` and
   `next_grinder_dose_weight` are kept in step, the same pairing DYE's own
-  DSx2 stepper performs.
+  DSx2 stepper performs. Since 0.65.0 the values change in memory at
+  once and are written (`save_settings`, and DYE's settings when it is
+  loaded) once, 0.7 s after the last step, instead of on every tap.
 * **Machine steppers (settings page):** `espresso_temperature` (via the
   core's `change_espresso_temperature`, 70..110), `steam_timeout` +
   `steam_disabled` (0..255, 0 = off), `flush_seconds` (3..254),

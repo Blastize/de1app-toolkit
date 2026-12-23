@@ -25,6 +25,13 @@
 # ::plugins::DYE::shots::source_next_from, called only from the review page's
 # Accept button.
 #
+# Network: only api.anthropic.com or api.openai.com, through the private URL
+# scheme bsapi:// (see _api_socket): certificate chain checked against the
+# app's allcerts.pem, SNI per connection. The app's https handler and the tls
+# package defaults are never registered, changed or removed. Two requests
+# exist: the scan (POST, the photos) and, since v0.14.0, Anthropic's model
+# list (GET /v1/models, no user data); the key travels in a header.
+#
 
 package require http
 package require tls
@@ -54,7 +61,7 @@ namespace eval ::plugins::BeanScanner {
         variable settings
         foreach {k v} {
             provider            anthropic
-            model_anthropic     claude-opus-5-5
+            model_anthropic     auto
             model_openai        gpt-4o
             api_key_anthropic   {}
             api_key_openai      {}
@@ -120,19 +127,37 @@ namespace eval ::plugins::BeanScanner {
         if {$settings(model_anthropic) eq "claude-opus-5"} {
             set settings(model_anthropic) claude-opus-5-5
         }
+        # v0.14.0: a new install starts on "auto" (the newest Opus in the
+        # list fetched from Anthropic). A model that is already saved,
+        # claude-opus-5-5 included, is a choice and is kept as it is.
     }
 
     # v0.12.0: the models the settings page's Change button cycles through,
     # per provider. A saved model that is not in the list is shown as is
-    # and the next tap starts the list.
+    # and the next tap starts the list. v0.14.0: Anthropic's list is "auto"
+    # (the newest Opus) and then the models fetched from Anthropic
+    # (models_refresh); the three built-in ids only while nothing has been
+    # fetched yet.
     proc model_choices {provider} {
         if {$provider eq "openai"} { return {gpt-4o} }
-        return {claude-opus-5-5 claude-sonnet-5-5 claude-haiku-4-5-20251001}
+        set ids [list auto]
+        foreach e [_models_cached] { lappend ids [lindex $e 0] }
+        if {[llength $ids] == 1} {
+            lappend ids claude-opus-5-5 claude-sonnet-5-5 claude-haiku-4-5-20251001
+        }
+        return $ids
     }
 
     # A readable name for the Model row (short, so it fits one line beside
     # Change; the Provider row already says Anthropic); unknown ids as is.
+    # v0.14.0: a fetched model shows the API's display name without "Claude".
     proc model_label {id} {
+        # "Latest Opus": "Newest Opus" is a few pixels too wide for the row and
+        # wrapped onto a second line on the tablet.
+        if {$id eq "auto"} { return "Latest Opus" }
+        foreach e [_models_cached] {
+            if {[lindex $e 0] eq $id} { return [_model_short_name [lindex $e 1] $id] }
+        }
         switch -- $id {
             claude-opus-5-5           { return "Opus 5.5" }
             claude-sonnet-5-5         { return "Sonnet 5.5" }
@@ -140,6 +165,228 @@ namespace eval ::plugins::BeanScanner {
             gpt-4o                    { return "GPT-4o" }
         }
         return $id
+    }
+
+    # ------------------------------------------------------------------
+    #  Anthropic model list (v0.14.0)
+    #
+    #  GET /v1/models (platform.claude.com/docs/en/api/models/list, read
+    #  2026-12-23): {data:[{id, display_name, created_at, lifecycle, line,
+    #  capabilities:{image_input:{supported}}, ...}], has_more, ...}, the
+    #  most recently released model first. The list is cached in the
+    #  plugin's settings so the tablet works offline, and nothing here
+    #  blocks: a failed or slow fetch leaves the cached list in place.
+    # ------------------------------------------------------------------
+
+    # One level of a parsed JSON object, "" when the key is missing or the
+    # value above it is not an object (JSON null arrives as the word null).
+    proc _jget {d args} {
+        foreach k $args {
+            if {[catch { dict exists $d $k } ok] || !$ok} { return "" }
+            set d [dict get $d $k]
+        }
+        return $d
+    }
+
+    # The model line. The API's own field wins (its docs say not to infer
+    # the line from the id, and null means the model has no line); the id
+    # is read only when a reply has no such field at all.
+    proc _model_line {id line} {
+        if {$line eq "null"} { return "" }
+        if {$line ne ""} { return $line }
+        if {[regexp {^claude-([a-z]+)-[0-9]} $id -> word]} { return $word }
+        return ""
+    }
+
+    # {major minor} from an id such as claude-opus-5-10 or
+    # claude-haiku-4-5-20251001; a trailing date is not a minor version.
+    proc _model_version {id} {
+        set major 0
+        set minor 0
+        if {[regexp {^claude-[a-z]+-([0-9]+)(?:-([0-9]+))?} $id -> a b]} {
+            scan $a %d major
+            if {$b ne "" && [string length $b] < 4} { scan $b %d minor }
+        }
+        return [list $major $minor]
+    }
+
+    # created_at ("2026-09-21T00:00:00Z") as 14 sortable digits, "" when it
+    # is missing, unreadable or the epoch placeholder the API documents for
+    # an unknown release date.
+    proc _model_stamp {created} {
+        if {![regexp {^([0-9]{4})-([0-9]{2})-([0-9]{2})[Tt ]([0-9]{2}):([0-9]{2}):([0-9]{2})} \
+                $created -> y mo d h mi s]} { return "" }
+        if {$y < "2000"} { return "" }
+        return "$y$mo$d$h$mi$s"
+    }
+
+    # Newest first. By release date, then by the version in the id; when
+    # any entry has no usable date the version alone decides, so a model
+    # with an unknown date is not ranked as the oldest.
+    proc _models_sort {entries} {
+        set dated 1
+        foreach e $entries {
+            if {[_model_stamp [lindex $e 2]] eq ""} { set dated 0 }
+        }
+        set keyed [list]
+        foreach e $entries {
+            lassign [_model_version [lindex $e 0]] major minor
+            set ver [format %05d%05d $major $minor]
+            if {$dated} {
+                lappend keyed [list "[_model_stamp [lindex $e 2]]$ver" $e]
+            } else {
+                lappend keyed [list $ver $e]
+            }
+        }
+        set out [list]
+        foreach k [lsort -decreasing -index 0 $keyed] { lappend out [lindex $k 1] }
+        return $out
+    }
+
+    # The API's display name for the Model row: no "Claude " prefix, cut to
+    # what fits beside the Change button (11 characters; "Sonnet 5.6" takes
+    # 137 of the 164 px on the tablet); the id when there is no name.
+    proc _model_short_name {name id} {
+        set name [string trim [regsub -all {\s+} $name " "]]
+        regsub {^Claude } $name "" name
+        if {$name eq ""} { return $id }
+        if {[string length $name] > 11} { return "[string range $name 0 8]..." }
+        return $name
+    }
+
+    # A models-list reply -> the entries worth offering, each
+    # {id display_name created_at line}: Claude models that are active, take
+    # image input and belong to a current line, the newest two of each line.
+    # A missing lifecycle or capabilities field counts as usable, so a reply
+    # in an older shape still works. Raises an error on anything that is not
+    # a models list.
+    proc _models_from_json {raw} {
+        set d [::json::json2dict $raw]
+        if {[catch { dict exists $d data } ok] || !$ok} { error "no data list in the reply" }
+        set by_line [dict create]
+        foreach m [dict get $d data] {
+            set id [_jget $m id]
+            if {![regexp {^claude-[a-z0-9.-]{1,70}$} $id]} { continue }
+            set life [_jget $m lifecycle]
+            if {$life ne "" && $life ne "active"} { continue }
+            set img [_jget $m capabilities image_input supported]
+            if {$img ne "" && ![string is true -strict $img]} { continue }
+            set line [_model_line $id [_jget $m line]]
+            if {$line ni {opus sonnet haiku fable}} { continue }
+            set name [string range [_jget $m display_name] 0 39]
+            if {![regexp {^[A-Za-z0-9 ._()+-]*$} $name]} { set name "" }
+            dict lappend by_line $line [list $id $name [_jget $m created_at] $line]
+        }
+        set out [list]
+        foreach line {opus sonnet haiku fable} {
+            if {![dict exists $by_line $line]} { continue }
+            lappend out {*}[lrange [_models_sort [dict get $by_line $line]] 0 1]
+        }
+        return $out
+    }
+
+    # The cached list, {} when nothing usable is stored.
+    proc _models_cached {} {
+        variable settings
+        if {![info exists settings(models_anthropic)]} { return {} }
+        set v $settings(models_anthropic)
+        if {[catch { llength $v } n] || $n == 0} { return {} }
+        set out [list]
+        foreach e $v {
+            if {[catch { llength $e } m] || $m != 4} { continue }
+            if {![regexp {^claude-[a-z0-9.-]{1,70}$} [lindex $e 0]]} { continue }
+            lappend out $e
+        }
+        return $out
+    }
+
+    # What "auto" sends: the newest Opus in the cached list, and
+    # claude-opus-5-5 while there is no list.
+    proc _newest_opus {} {
+        set opus [list]
+        foreach e [_models_cached] {
+            if {[lindex $e 3] eq "opus"} { lappend opus $e }
+        }
+        if {![llength $opus]} { return claude-opus-5-5 }
+        return [lindex [_models_sort $opus] 0 0]
+    }
+
+    # Asks Anthropic for its model list unless the cached one is younger
+    # than max_age seconds. Same host, headers and bsapi:// socket as the
+    # scan request; the key travels in the x-api-key header only. Returns 1
+    # when a request went out. Called from page loads, never from preload.
+    proc models_refresh {{max_age 86400}} {
+        variable models_fetch
+        if {[_setting provider anthropic] ne "anthropic"} { return 0 }
+        if {$models_fetch(busy)} { return 0 }
+        set now [clock seconds]
+        set at [_setting_int models_anthropic_at 0]
+        if {[llength [_models_cached]] && $at <= $now && $now - $at < $max_age} { return 0 }
+        # One attempt a minute at most, also when it keeps failing.
+        if {$models_fetch(tried) <= $now && $now - $models_fetch(tried) < 60} { return 0 }
+        set key [api_key]
+        if {$key eq ""} { return 0 }
+        # Never fall back to an unchecked connection.
+        set ca [_ca_file]
+        if {$ca eq "" || ![file readable $ca]} { return 0 }
+        set models_fetch(tried) $now
+        # Idempotent; touches only urlTypes(bsapi).
+        ::http::register bsapi 443 ::plugins::BeanScanner::_api_socket
+        if {[catch {
+            ::http::geturl "bsapi://api.anthropic.com/v1/models?limit=100" \
+                -headers [list x-api-key $key anthropic-version "2023-06-01"] \
+                -timeout 20000 \
+                -command ::plugins::BeanScanner::_on_models_done
+        } err]} {
+            set models_fetch(status) "failed ([_short $err 120])"
+            catch { msg "BeanScanner: model list not refreshed: $models_fetch(status)" }
+            return 0
+        }
+        set models_fetch(busy) 1
+        return 1
+    }
+
+    proc _on_models_done {token} {
+        variable settings
+        variable models_fetch
+        set models_fetch(busy) 0
+        set status ""
+        set code 0
+        set data ""
+        set herr ""
+        # Everything is read before cleanup, as in _on_http_done.
+        catch { set status [::http::status $token] }
+        catch { set code   [::http::ncode $token] }
+        catch { set data   [::http::data $token] }
+        catch { set herr   [lindex [::http::error $token] 0] }
+        if {[llength [info commands ::http::registerError]] && [info exists ${token}(sock)]} {
+            ::http::registerError [set ${token}(sock)] {}
+        }
+        catch { ::http::cleanup $token }
+        if {$status ne "ok" || $code != 200} {
+            set models_fetch(status) "failed (status=$status code=$code)"
+            if {$herr ne ""} { set models_fetch(status) "failed ([_short $herr 120])" }
+            catch { msg "BeanScanner: model list not refreshed: $models_fetch(status)" }
+            return
+        }
+        if {[catch { set kept [_models_from_json $data] } err]} {
+            set models_fetch(status) "failed (unreadable reply)"
+            catch { msg "BeanScanner: model list not refreshed: unreadable reply: [_short $err 120]" }
+            return
+        }
+        if {![llength $kept]} {
+            set models_fetch(status) "failed (no usable model in the reply)"
+            catch { msg "BeanScanner: model list not refreshed: $models_fetch(status)" }
+            return
+        }
+        set settings(models_anthropic) $kept
+        set settings(models_anthropic_at) [clock seconds]
+        set models_fetch(status) "ok"
+        save_settings
+        catch { msg "BeanScanner: model list refreshed: [llength $kept] models, newest Opus [_newest_opus]" }
+        if {[_page_is_current BeanScanner_settings]} {
+            ::dui::pages::BeanScanner_settings::refresh BeanScanner_settings
+        }
     }
 
     proc _setting {key default} {
@@ -162,40 +409,142 @@ namespace eval ::plugins::BeanScanner {
         return [string is true -strict $settings($key)]
     }
 
-    # API key: the settings entry wins; otherwise a plain text file next to
-    # the plugin (api_key_anthropic.txt / api_key_openai.txt) so a long key
-    # can be pushed to the tablet instead of typed on the Android keyboard.
-    proc api_key {} {
-        variable plugin_dir
-        set provider [_setting provider anthropic]
-        set k [string trim [_setting api_key_$provider ""]]
-        if {$k ne ""} { return $k }
-        set f [file join $plugin_dir "api_key_$provider.txt"]
-        if {[file exists $f]} {
-            if {[catch {
-                set fd [open $f r]
-                set k [string trim [read $fd]]
-                close $fd
-            } err]} {
-                catch { msg "BeanScanner: ERROR reading $f: $err" }
-                return ""
-            }
+    # Writable user-data root. de1app main (since e14b7d0, 2026-06-23) has
+    # data_directory; older cores (stable v1.46.1, the tablet) have only homedir.
+    # Both return the same folder on Android/macOS today. No catch, never throws.
+    proc _data_root {} {
+        if {[llength [info commands ::data_directory]]} { return [::data_directory] }
+        if {[llength [info commands ::homedir]]}        { return [::homedir] }
+        variable plugin_dir    ;# headless tests only: <root>/plugins/<Name>
+        return [file dirname [file dirname $plugin_dir]]
+    }
+
+    # v0.12.3 (de1app PR #374 review, point 4): the key file is user data, so
+    # it is read from this plugin's data folder -- the folder the core keeps
+    # its settings.tdb in (old core plugins.tcl:9-10 under homedir, upstream
+    # plugins.tcl:12-13 under data_directory) -- resolved from the data
+    # root, not from [info script]. On Android today both give the same
+    # folder (the plugin's own), so an existing key file is still found.
+    # Read-only: never creates the folder.
+    proc _data_dir {} {
+        if {[llength [info commands ::plugin_settings_file]]} {
+            return [file dirname [::plugin_settings_file BeanScanner]]
+        }
+        return [file join [_data_root] plugins BeanScanner]
+    }
+
+    proc _key_file {provider} {
+        return [file join [_data_dir] "api_key_$provider.txt"]
+    }
+
+    # The key file's contents for one provider, "" when there is none. Only
+    # the path is ever logged, never the contents. v0.13.4: only a readable
+    # plain file is opened, and the channel is closed on a failed read; this
+    # runs on every Settings, Diagnostics and _redact. v0.13.5: read as UTF-8
+    # TEXT again (0.13.4's raw-byte read kept a Notepad BOM or a no-break
+    # space inside the key, so authentication failed).
+    proc _file_key {provider} {
+        set f [_key_file $provider]
+        if {![file isfile $f] || ![file readable $f]} { return "" }
+        if {[catch { set k [_trim_key [_read_utf8 $f]] } err]} {
+            catch { msg "BeanScanner: ERROR reading $f: $err" }
+            return ""
         }
         return $k
     }
 
+    proc _read_utf8 {path} {
+        set fd [open $path r]
+        if {[catch {
+            fconfigure $fd -encoding utf-8
+            set data [read $fd]
+        } err opts]} {
+            catch {close $fd}
+            return -options $opts $err
+        }
+        close $fd
+        return $data
+    }
+
+    # Trims the 30 characters of Tcl 8.6's default string-trim set (TIP 318;
+    # this list was read off Tcl 8.6.18, the tablet's 8.6.10 was not checked
+    # separately): space, tab, newline, vertical tab, form feed, carriage
+    # return, NUL, NEL, NBSP, U+1680, U+180E, U+2000-U+200B, U+2028/2029,
+    # U+202F, U+205F, U+2060, U+3000 and the BOM. Spelled out so the list is
+    # pinned and tested. v0.13.6: 0.13.5 trimmed only 11 of them, so e.g. a
+    # trailing narrow no-break space (U+202F) from a web page stayed in the key.
+    proc _trim_key {s} {
+        set chars " \t\n\r\v\f"
+        foreach cp {0x00 0x85 0xA0 0x1680 0x180E 0x2000 0x2001 0x2002 0x2003 0x2004
+                    0x2005 0x2006 0x2007 0x2008 0x2009 0x200A 0x200B 0x2028 0x2029
+                    0x202F 0x205F 0x2060 0x3000 0xFEFF} {
+            append chars [format %c $cp]
+        }
+        return [string trim $s $chars]
+    }
+
+    # API key: the settings entry wins; otherwise a plain text file in the
+    # data folder (api_key_anthropic.txt / api_key_openai.txt) so a long key
+    # can be pushed to the tablet instead of typed on the Android keyboard.
+    proc api_key {} {
+        set provider [_setting provider anthropic]
+        set k [string trim [_setting api_key_$provider ""]]
+        if {$k ne ""} { return $k }
+        return [_file_key $provider]
+    }
+
+    # settings | file | file_empty (the file exists but holds no key or
+    # cannot be read: v0.13.2, it used to read as "file") | missing.
     proc api_key_source {} {
-        variable plugin_dir
         set provider [_setting provider anthropic]
         if {[string trim [_setting api_key_$provider ""]] ne ""} { return "settings" }
-        if {[file exists [file join $plugin_dir "api_key_$provider.txt"]]} { return "file" }
+        if {[file exists [_key_file $provider]]} {
+            if {[_file_key $provider] ne ""} { return "file" }
+            return "file_empty"
+        }
         return "missing"
     }
 
-    proc model_id {} {
+    # v0.12.3: the plugin's status and error texts (set_stage, set_error),
+    # the stored API reply, the http error text, every _short excerpt and
+    # the Diagnostics page pass through here. Any configured key (typed or
+    # in a file, either provider) becomes <key>; anything shaped like an
+    # API key becomes sk-<redacted>: "sk-" and 12+ key characters, anywhere
+    # (v0.13.2: no word boundary, so "%3Ask-..." or "Xsk-..." is caught too;
+    # 12+ keeps words like "task-1234" or "risk-free" intact). That covers
+    # the masked fragment OpenAI echoes in a 401. Anthropic and OpenAI keys
+    # all start with "sk-". v0.13.5: back to this broad pattern after
+    # 0.13.4's narrower one missed real keys (their base64url bodies mix
+    # '-' and '_'). It may also blank a hyphenated word such as a roaster
+    # "Whisk-and-Kettle-Roasters" -> "Whisk-<redacted>"; that is the
+    # accepted trade-off -- never narrow it at the cost of missing a key.
+    proc _redact {s} {
+        set map {}
+        foreach p {anthropic openai} {
+            foreach k [list [string trim [_setting api_key_$p ""]] [_file_key $p]] {
+                if {[string length $k] >= 8} { lappend map $k "<key>" }
+            }
+        }
+        if {[llength $map]} { set s [string map $map $s] }
+        regsub -all {sk-[A-Za-z0-9_*.-]{12,}} $s {sk-<redacted>} s
+        return $s
+    }
+
+    # The saved choice for the current provider; for Anthropic it can be
+    # "auto" (v0.14.0).
+    proc model_choice {} {
         set provider [_setting provider anthropic]
         if {$provider eq "openai"} { return [_setting model_openai gpt-4o] }
-        return [_setting model_anthropic claude-opus-5-5]
+        return [_setting model_anthropic auto]
+    }
+
+    # The model id that is sent: the choice, with "auto" resolved.
+    proc model_id {} {
+        set choice [model_choice]
+        if {$choice eq "auto" && [_setting provider anthropic] ne "openai"} {
+            return [_newest_opus]
+        }
+        return $choice
     }
 
     # ==================================================================
@@ -251,6 +600,33 @@ namespace eval ::plugins::BeanScanner {
         if {$many eq ""} { set many "${one}s" }
         if {$n == 1} { return "$n $one" }
         return "$n $many"
+    }
+
+    # v0.13.0: F21 dates, copied verbatim from GrindAdvisor 3.23.0 (the
+    # shared spec) for the import page's "Taken" line.
+    # F21 (shared): dates follow Lumen's clock settings when Lumen is the skin, else the
+    # core's enable_ampm; day first unless Lumen says mdy. Text is picked with if, never expr ?:.
+    proc _clock_24h {} {
+        if {[llength [info commands ::lumen::time_format]]} {
+            if {[::lumen::time_format] == 12} { return 0 }
+            return 1
+        }
+        if {[info exists ::settings(enable_ampm)] && $::settings(enable_ampm) == 1} { return 0 }
+        return 1
+    }
+    proc _clock_mdy {} {
+        if {[llength [info commands ::lumen::date_format]] && [::lumen::date_format] eq "mdy"} { return 1 }
+        return 0
+    }
+    # Same day/time strings as Lumen's own taskbar (zero-padded day and 12 h hour), so a
+    # plugin date and Lumen read identically: "Fri 02 Oct 21:29", "Fri Oct 02 09:29 PM".
+    # " 2025" is added when the date is not in the current year.
+    proc _fmt_when {ts} {
+        if {![string is wide -strict $ts] || $ts <= 0} { return {} }
+        if {[_clock_mdy]} { set f {%a %b %d} } else { set f {%a %d %b} }
+        if {[clock format $ts -format %Y] ne [clock format [clock seconds] -format %Y]} { append f { %Y} }
+        if {[_clock_24h]} { append f { %H:%M} } else { append f { %I:%M %p} }
+        return [clock format $ts -format $f]
     }
 
     proc _apply_palette {} {
@@ -377,7 +753,7 @@ namespace eval ::plugins::BeanScanner {
         variable L
         # BeanScanner_capture is absent on purpose (v0.8.0): it is a
         # camera screen with fixed dark chrome in both themes.
-        foreach p {BeanScanner_settings BeanScanner_apikey
+        foreach p {BeanScanner_settings BeanScanner_apikey BeanScanner_import
                    BeanScanner_review BeanScanner_diagnostics BeanScanner_help} {
             catch { dui item config $p page_bg -fill $L(page_bg) -outline $L(page_bg) }
             catch { dui item config $p page_title -fill $L(fg_title) }
@@ -408,6 +784,13 @@ namespace eval ::plugins::BeanScanner {
         catch { dui item config BeanScanner_review notes_value -fill $L(fg_body) }
         catch { dui item config BeanScanner_diagnostics diag_text -fill $L(fg_body) }
         catch { dui item config BeanScanner_help help_text -fill $L(fg_body) }
+        # v0.13.0: Use Latest Photo preview page.
+        catch { dui item config BeanScanner_import bsc_import_frame -fill $L(sec_fill) -outline $L(sec_outline) }
+        foreach t {bsc_import_file bsc_import_taken bsc_import_size bsc_import_folder} {
+            catch { dui item config BeanScanner_import $t -fill $L(fg_body) }
+        }
+        catch { dui item config BeanScanner_import bsc_import_note -fill $L(fg_muted) }
+        catch { dui item config BeanScanner_import bsc_import_status -fill $L(fg_muted) }
         # Buttons: shape + label, both theme-dependent here. v0.11.0 (F10):
         # by role (Scan Bean Bag and Accept are primary), through the same
         # painter the press restore uses.
@@ -417,6 +800,7 @@ namespace eval ::plugins::BeanScanner {
                                   camera_btn capsize_btn page_done page_diag
                                   page_help btn_theme}
             BeanScanner_apikey {page_done page_clear}
+            BeanScanner_import {bsc_send_photo bsc_import_cancel}
             BeanScanner_review {accept_btn rescan_btn page_done}
             BeanScanner_diagnostics {page_done probe_btn}
             BeanScanner_help {page_done}
@@ -454,6 +838,7 @@ namespace eval ::plugins::BeanScanner {
     array set btn_roles {
         BeanScanner_settings,scan_bean_bag primary
         BeanScanner_review,accept_btn      primary
+        BeanScanner_import,bsc_send_photo  primary
         BeanScanner_capture,page_done      cam
         BeanScanner_capture,flash_btn      cam
         BeanScanner_capture,bsc_meter_btn  cam
@@ -664,6 +1049,15 @@ namespace eval ::plugins::BeanScanner {
         set L(bar_y0) [expr {int(round(716 * $scale))}]
         set L(bar_y1) [expr {int(round(776 * $scale))}]
 
+        # v0.13.0: Use Latest Photo preview page -- the photo in a box on the
+        # left, one text line per fact in the column on the right.
+        set L(imp_box_x0) $L(left_x)
+        set L(imp_box_y0) $L(list_top)
+        set L(imp_box_x1) [expr {$L(left_x) + int(round($L(content_w) * 0.56))}]
+        set L(imp_box_y1) [expr {$L(bar_y0) - $L(lg)}]
+        set L(imp_col_x)  [expr {$L(imp_box_x1) + $L(xl)}]
+        set L(imp_col_w)  [expr {$L(right_x) - $L(imp_col_x)}]
+
         # Fonts: physical pixels (negative Tk size = pixels), 16px floor.
         set L(font_title) Helv_20_bold
         set L(font_section) Helv_18_bold
@@ -794,7 +1188,8 @@ namespace eval ::plugins::BeanScanner {
         apply_defaults
         _init_layout
         foreach p {BeanScanner_settings BeanScanner_apikey BeanScanner_capture \
-                   BeanScanner_review BeanScanner_diagnostics BeanScanner_help} {
+                   BeanScanner_import BeanScanner_review BeanScanner_diagnostics \
+                   BeanScanner_help} {
             dui page add $p -namespace true -theme default -type fpdialog
         }
         return BeanScanner_settings
@@ -1747,20 +2142,27 @@ namespace eval ::plugins::BeanScanner {
         send_images $photos
     }
 
-    # Fallback path: take the photo with the tablet's own camera app, then
-    # use the newest JPEG in the import folder. Deterministic, and it works
-    # even if the app has no CAMERA permission.
-    proc import_latest {} {
+    # ------------------------------------------------------------------
+    #  Use Latest Photo (v0.13.0, John Buckman's review of de1app PR #374,
+    #  point 5). Fallback path: take the photo with the tablet's own camera
+    #  app, then use the newest JPEG in the import folder; it works even if
+    #  the app has no CAMERA permission. The photo is shown on the
+    #  BeanScanner_import page first and is uploaded only when Send is
+    #  tapped there, and the bytes sent are exactly the bytes shown.
+    # ------------------------------------------------------------------
+
+    # Finds the newest JPEG in the import folder. Read-only, never sends.
+    # Returns a dict: ok 1 with dir, path, mtime and size, or ok 0 with a
+    # message (and the file facts when a file was found but is too big).
+    proc _newest_import {} {
         set dir [_setting import_dir /sdcard/DCIM/Camera]
         if {![file isdirectory $dir]} {
-            set_error "Import folder not found: $dir"
-            return
+            return [dict create ok 0 dir $dir msg "Import folder not found: $dir"]
         }
         set files [list]
-        catch { set files [glob -nocomplain -directory $dir *.jpg *.JPG *.jpeg *.JPEG] }
+        catch { set files [lsort -unique [glob -nocomplain -directory $dir *.jpg *.JPG *.jpeg *.JPEG]] }
         if {[llength $files] == 0} {
-            set_error "No JPEG files in $dir"
-            return
+            return [dict create ok 0 dir $dir msg "No JPEG files in $dir"]
         }
         set newest ""
         set newest_t 0
@@ -1770,27 +2172,188 @@ namespace eval ::plugins::BeanScanner {
             if {$t > $newest_t} { set newest_t $t; set newest $f }
         }
         if {$newest eq ""} {
-            set_error "Could not determine the newest photo in $dir"
+            return [dict create ok 0 dir $dir msg "Could not determine the newest photo in $dir"]
+        }
+        set sz 0
+        catch { set sz [file size $newest] }
+        set r [dict create ok 1 dir $dir path $newest mtime $newest_t size $sz msg ""]
+        set limit [_setting_int max_image_bytes 4000000]
+        if {$sz > $limit} {
+            dict set r ok 0
+            dict set r msg "[file tail $newest] is [_fmt_bytes $sz], over the [_fmt_bytes $limit] limit, so it cannot be sent."
+        }
+        return $r
+    }
+
+    # v0.13.3: the channel is closed on a failed read too.
+    proc _read_binary {path} {
+        set fd [open $path rb]
+        if {[catch {
+            fconfigure $fd -translation binary
+            set data [read $fd]
+        } err opts]} {
+            catch {close $fd}
+            return -options $opts $err
+        }
+        close $fd
+        return $data
+    }
+
+    # Full-size decode. A proc of its own so the offline test can stand in
+    # for tkimg (the core loads img::jpeg, main.tcl:4). -fast is a bare
+    # flag in tkimg's jpeg reader (jpegReadOptions in AndroWish's jpeg.c
+    # take no value: "jpeg -fast 1" fails on the "1").
+    proc _decode_jpeg {bytes} {
+        return [image create photo -data $bytes -format {jpeg -fast}]
+    }
+
+    # Drops the page's photo and bytes. Bumping gen makes any fill still
+    # queued for an earlier visit a no-op (stale show-hook trap).
+    proc _import_clear {} {
+        variable import
+        incr import(gen)
+        foreach {k v} {dir {} path {} mtime 0 size 0 bytes {} ready 0 shown 0} { set import($k) $v }
+        catch { dui item config BeanScanner_import bsc_import_photo -image {} }
+        if {$import(photo) ne "" && $import(photo) in [image names]} { image delete $import(photo) }
+        set import(photo) ""
+    }
+
+    proc _import_line {page tag text} {
+        catch { dui item config $page $tag -text $text }
+    }
+
+    # Load hook body: cheap work only (a glob and a stat) before the page
+    # appears; the read and the decode follow in _import_fill, once the
+    # page and its "Loading" note are on screen.
+    proc _import_prepare {page} {
+        variable import
+        _import_clear
+        set r [_newest_import]
+        set import(dir) [dict get $r dir]
+        foreach k {path mtime size} {
+            if {[dict exists $r $k]} { set import($k) [dict get $r $k] }
+        }
+        set when ""
+        if {$import(mtime) > 0} { set when [_fmt_when $import(mtime)] }
+        _import_line $page bsc_import_file   "File: [_pick [expr {$import(path) eq {}}] {none} [file tail $import(path)]]"
+        _import_line $page bsc_import_taken  "Taken: [_pick [expr {$when eq {}}] {unknown} $when]"
+        _import_line $page bsc_import_size   "Size: [_pick [expr {$import(path) eq {}}] {-} [_fmt_bytes $import(size)]]"
+        _import_line $page bsc_import_folder "Folder: $import(dir)"
+        catch { dui item enable_or_disable 0 $page bsc_send_photo* -initial 1 }
+        if {![dict get $r ok]} {
+            _import_line $page bsc_import_note [dict get $r msg]
+            _import_line $page bsc_import_status [translate "Nothing can be sent."]
+            return
+        }
+        _import_line $page bsc_import_note [translate "Loading the preview..."]
+        _import_line $page bsc_import_status [translate "Check that this is the bag, then tap Send."]
+        after 50 [list ::plugins::BeanScanner::_import_fill $import(gen)]
+    }
+
+    # v0.13.3 (review of 0.13.0): Send stays disabled unless the photo was
+    # shown. A photo that cannot be read, has changed since the page described
+    # it, or cannot be decoded is never sendable from here.
+    proc _import_fail {page note} {
+        _import_line $page bsc_import_note $note
+        _import_line $page bsc_import_status [translate "Nothing can be sent."]
+    }
+
+    proc _import_fill {gen} {
+        variable import
+        variable L
+        set page BeanScanner_import
+        if {$gen != $import(gen) || ![_page_is_current $page]} { return }
+        # Paint the page and its "Loading" note before the slow decode.
+        update idletasks
+        if {$gen != $import(gen) || ![_page_is_current $page]} { return }
+        if {[catch { set bytes [_read_binary $import(path)] } err]} {
+            _import_fail $page "Could not read [file tail $import(path)]: $err"
+            return
+        }
+        # The bytes must still be the file the page describes (name, time
+        # and size were taken in load) and within the size limit.
+        set mt 0
+        catch { set mt [file mtime $import(path)] }
+        if {[string length $bytes] != $import(size) || $mt != $import(mtime)} {
+            _import_fail $page [translate "The photo changed while it was loading. Go back and tap Use Latest Photo again."]
             return
         }
         set limit [_setting_int max_image_bytes 4000000]
-        set sz 0
-        catch { set sz [file size $newest] }
-        if {$sz > $limit} {
-            set_error "[file tail $newest] is [_fmt_bytes $sz], over the [_fmt_bytes $limit] limit."
+        if {[string length $bytes] > $limit} {
+            _import_fail $page "[file tail $import(path)] is over the [_fmt_bytes $limit] limit, so it cannot be sent."
             return
         }
+        set t0 [clock milliseconds]
+        set full ""
+        set disp ""
         if {[catch {
-            set fd [open $newest rb]
-            fconfigure $fd -translation binary
-            set data [read $fd]
-            close $fd
+            set full [_decode_jpeg $bytes]
+            set iw [image width $full]
+            set ih [image height $full]
+            # Fit the box at the photo's own physical pixels: integer
+            # subsample only (Tk scales no other way).
+            set bw [expr {($L(imp_box_x1) - $L(imp_box_x0) - 2 * $L(md)) / $L(vpx_x)}]
+            set bh [expr {($L(imp_box_y1) - $L(imp_box_y0) - 2 * $L(md)) / $L(vpx_y)}]
+            set n [expr {max(1, int(ceil(max($iw / $bw, $ih / $bh))))}]
+            set disp [image create photo]
+            $disp copy $full -subsample $n $n
         } err]} {
-            set_error "Could not read $newest: $err"
+            # Free whatever was made; nothing escapes this timer callback.
+            foreach img [list $full $disp] {
+                if {$img ne "" && $img in [image names]} { image delete $img }
+            }
+            _import_fail $page [translate "This photo can't be shown, so it can't be sent from here. Take it again with the camera app, or use Scan Bean Bag."]
+            catch { msg "BeanScanner: import preview failed: $err" }
             return
         }
-        set_stage sending "Using [file tail $newest]..."
-        send_image $data
+        image delete $full
+        catch { dui item config $page bsc_import_photo -image $disp }
+        # v0.13.4: Send needs the photo actually on the page's image item,
+        # read back, not just a config call that went through.
+        set on_item ""
+        catch { set on_item [dui item cget $page bsc_import_photo -image] }
+        if {$on_item ne $disp} {
+            image delete $disp
+            _import_fail $page [translate "This photo can't be shown, so it can't be sent from here. Take it again with the camera app, or use Scan Bean Bag."]
+            catch { msg "BeanScanner: import preview not attached to the page" }
+            return
+        }
+        set import(shown) 1
+        set import(bytes) $bytes
+        set import(photo) $disp
+        _import_line $page bsc_import_note ""
+        catch { msg "BeanScanner: import preview ${iw}x${ih} shown at 1/$n, [expr {[clock milliseconds] - $t0}] ms" }
+        # Paint the photo now, and enable Send only a moment later: taps made
+        # during the decode are already queued, and Tk delivers them as soon
+        # as this callback returns. They must land on a disabled Send, not
+        # upload a photo that was never on screen.
+        update idletasks
+        after 300 [list ::plugins::BeanScanner::_import_enable $gen]
+    }
+
+    proc _import_enable {gen} {
+        variable import
+        if {$gen != $import(gen) || ![_page_is_current BeanScanner_import] || $import(bytes) eq ""} { return }
+        if {!$import(shown)} { return }
+        set import(ready) 1
+        catch { dui item enable_or_disable 1 BeanScanner_import bsc_send_photo* -initial 1 }
+    }
+
+    # Send on the import page: exactly the bytes behind the preview, and only
+    # once that preview has been on screen (import(ready)).
+    proc _import_send {} {
+        variable import
+        variable scan
+        if {$scan(busy)} {
+            set_stage sending [translate "Already working -- please wait."]
+            return
+        }
+        if {!$import(ready) || !$import(shown) || $import(bytes) eq ""} {
+            catch { msg "BeanScanner: import Send ignored, no photo shown yet" }
+            return
+        }
+        clear_result
+        send_image $import(bytes)
     }
 
     proc _fmt_bytes {n} {
@@ -1868,7 +2431,13 @@ namespace eval ::plugins::BeanScanner {
         variable scan
         set key [api_key]
         if {$key eq ""} {
-            set_error "No API key. Add one in Settings > API Key, or put it in api_key_[_setting provider anthropic].txt inside the plugin folder."
+            set_error "No API key. Add one in Settings > API Key, or put it in [_key_file [_setting provider anthropic]]."
+            return
+        }
+        # Never fall back to an unchecked connection.
+        set ca [_ca_file]
+        if {$ca eq "" || ![file readable $ca]} {
+            set_error "The app's certificate list (allcerts.pem) was not found, so nothing was sent."
             return
         }
         set b64s [list]
@@ -1886,18 +2455,16 @@ namespace eval ::plugins::BeanScanner {
         set_stage sending "Sending [_plural $n photo] ([_fmt_bytes $total]) to $model..."
 
         if {$provider eq "openai"} {
-            set host "api.openai.com"
-            set url  "https://api.openai.com/v1/chat/completions"
+            set url  "bsapi://api.openai.com/v1/chat/completions"
             set headers [list Authorization "Bearer $key"]
             set body [_openai_body $model $b64s]
         } else {
-            set host "api.anthropic.com"
-            set url  "https://api.anthropic.com/v1/messages"
+            set url  "bsapi://api.anthropic.com/v1/messages"
             set headers [list x-api-key $key anthropic-version "2023-06-01"]
             set body [_anthropic_body $model $b64s]
         }
 
-        if {[catch { _post_json $host $url $headers $body } err]} {
+        if {[catch { _post_json $url $headers $body } err]} {
             set_error "Request failed: $err"
         }
     }
@@ -1926,15 +2493,117 @@ namespace eval ::plugins::BeanScanner {
         return "{\"model\":[_jstr $model],\"messages\":\[{\"role\":\"user\",\"content\":\[{\"type\":\"text\",\"text\":$prompt}$imgs\]}\]}"
     }
 
+    # ------------------------------------------------------------------
+    #  HTTPS transport (v0.12.2, John Buckman's review of de1app PR #374)
+    #
+    #  The API hosts need SNI, which the app's own https registration
+    #  (main.tcl: ::tls::socket -require true -cafile [homedir]/allcerts.pem)
+    #  does not send. Rather than replace that registration or set tls::init
+    #  defaults (both global), requests go through a private URL scheme,
+    #  bsapi://, that only this plugin uses. Its socket command opens a plain
+    #  socket and stacks TLS on it with the app's own verification options
+    #  plus -servername for that one connection. This plugin never registers,
+    #  re-registers or unregisters https and never calls tls::init.
+    # ------------------------------------------------------------------
+
+    # The app's certificate list. It is a shipped file, so it lives under
+    # the code root, exactly where main.tcl reads it.
+    proc _ca_file {} {
+        if {[llength [info commands ::homedir]]} {
+            return [file join [::homedir] allcerts.pem]
+        }
+        return ""
+    }
+
+    # Socket command of the bsapi scheme. http::geturl calls it as
+    # `_api_socket -async ?-myaddr addr? host port` (http.tcl, geturl:
+    # `eval $defcmd $sockopts $targetAddr`). Same socket + tls::import
+    # pattern as the core-bundled mqtt plugin (plugins/mqtt/plugin.tcl,
+    # create_socket). tls::import never reads tls::init defaults, so another
+    # plugin's tls::init cannot change these options. tls 1.6.9 checks the
+    # certificate chain, not the host name. Do not use -autoservername: in
+    # AndroWish's tls 1.6.9 that branch of tls::socket drops every option.
+    # v0.13.1: TLS 1.2 or newer only (the floor v0.12.1 set globally through
+    # tls::init, now for these connections alone), and -command _tls_cb.
+    proc _api_socket {args} {
+        variable api_hosts
+        set host [lindex $args end-1]
+        if {$host ni $api_hosts} {
+            return -code error "Bean Scanner only connects to [join $api_hosts { or }], not '$host'"
+        }
+        set ca [_ca_file]
+        if {$ca eq "" || ![file readable $ca]} {
+            return -code error "certificate list not found: '$ca'"
+        }
+        set chan [::socket {*}$args]
+        if {[catch {::tls::import $chan -require 1 -cafile $ca -servername $host \
+                -ssl2 0 -ssl3 0 -tls1 0 -tls1.1 0 \
+                -command ::plugins::BeanScanner::_tls_cb} err]} {
+            # Keep the import error even if closing fails too.
+            if {$chan in [chan names]} { catch {close $chan} }
+            return -code error $err
+        }
+        return $chan
+    }
+
+    # v0.13.1: tls -command callback, the core-bundled mqtt plugin's
+    # tls_callback pattern. "verify" returns tls's own verdict unchanged
+    # ($status), so the chain check is exactly the one -require 1 makes.
+    # "error" hands the TLS reason to http::registerError, the hook http 2.9
+    # has for TclTLS (http.tcl, Connected: "https handshake errors come
+    # here"), so ::http::error names it instead of "failed to use socket".
+    # Without a callback tls raises it as a background error, which the
+    # app's bgerror passes on to Tk's modal error dialog (logging.tcl
+    # _logging_bgerror). "info" (handshake progress) is ignored.
+    proc _tls_cb {option args} {
+        switch -- $option {
+            verify {
+                lassign $args chan depth cert status err
+                return $status
+            }
+            error {
+                lassign $args chan msg
+                if {[llength [info commands ::http::registerError]]} {
+                    ::http::registerError $chan $msg
+                }
+            }
+        }
+        return
+    }
+
+    # The app's https handler as http::register stored it ({port command}),
+    # or "" when none is registered. Read-only; `info exists` never throws,
+    # also when visualizer_upload has just unregistered https.
+    proc _https_handler {} {
+        if {[info exists ::http::urlTypes(https)]} { return $::http::urlTypes(https) }
+        return ""
+    }
+
+    # For Diagnostics. Other code (visualizer_upload, log_upload,
+    # print_the_shot) re-registers https on its own, so "replaced" does not
+    # by itself mean anything is wrong; the per-request check below is the
+    # one that speaks for this plugin.
+    proc _https_state {} {
+        set h [_https_handler]
+        if {$h eq ""} { return "absent" }
+        if {[llength [info commands ::homedir]]} {
+            set core [list 443 [list ::tls::socket -require true -cafile "[::homedir]/allcerts.pem"]]
+            if {$h eq $core} { return "present, as main.tcl registers it" }
+        }
+        return "present, re-registered since startup by other code"
+    }
+
     # Asynchronous POST: -command keeps the Tk event loop alive so the tablet
     # UI does not freeze (and Android does not flag the app as unresponsive)
     # while a multi-megabyte upload is in flight.
-    proc _post_json {host url headers body} {
+    proc _post_json {url headers body} {
         variable scan
         variable last_http
+        variable https_before
         set last_http ""
-        ::http::register https 443 [list ::tls::socket -servername $host]
-        catch { ::tls::init -tls1 0 -ssl2 0 -ssl3 0 -tls1.1 0 -tls1.2 1 -servername $host }
+        # Idempotent; touches only urlTypes(bsapi).
+        ::http::register bsapi 443 ::plugins::BeanScanner::_api_socket
+        set https_before [_https_handler]
         set tmo [_setting_int request_timeout_ms 90000]
         set scan(busy) 1
         set scan(token) [::http::geturl $url \
@@ -1949,24 +2618,46 @@ namespace eval ::plugins::BeanScanner {
     proc _on_http_done {token} {
         variable scan
         variable last_http
+        variable https_before
+        variable https_check
         set scan(busy) 0
         set scan(token) ""
         set status ""
         set code 0
         set data ""
+        set herr ""
+        # Everything is read before cleanup: afterwards the token is gone and
+        # a certificate failure would look like a plain network error.
         catch { set status [::http::status $token] }
         catch { set code   [::http::ncode $token] }
         catch { set data   [::http::data $token] }
+        catch { set herr   [lindex [::http::error $token] 0] }
+        # v0.13.3: drop any TLS reason _tls_cb registered for this socket
+        # that http did not consume (only Connected reads it); the entry
+        # would otherwise stay in http's table for the session.
+        if {[llength [info commands ::http::registerError]] && [info exists ${token}(sock)]} {
+            ::http::registerError [set ${token}(sock)] {}
+        }
         catch { ::http::cleanup $token }
-        catch { ::http::unregister https }
+        set herr [_redact $herr]
         set last_http "status=$status code=$code bytes=[string length $data]"
+        if {$herr ne ""} { append last_http " error=$herr" }
+
+        # Did the app's https handler stay as it was while this request ran?
+        if {[_https_handler] eq $https_before} { set same yes } else { set same no }
+        set https_check $same
+        catch { msg "BeanScanner: app https handler unchanged by this request: $same ([_https_state])" }
 
         if {$status eq "timeout"} {
             set_error "The request timed out. Increase the timeout or lower the capture size."
             return
         }
         if {$status ne "ok"} {
-            set_error "HTTP $status. Check the tablet's network connection."
+            if {$herr ne ""} {
+                set_error "Could not reach the API: $herr"
+            } else {
+                set_error "HTTP $status. Check the tablet's network connection."
+            }
             return
         }
         if {$code < 200 || $code >= 300} {
@@ -1976,7 +2667,10 @@ namespace eval ::plugins::BeanScanner {
         _handle_response $data
     }
 
+    # v0.13.2: redacts BEFORE it truncates. Cut first, a configured key
+    # split at the boundary no longer matched _redact's exact-match map.
     proc _short {s n} {
+        set s [_redact $s]
         set s [string map {"\n" " " "\r" " "} $s]
         if {[string length $s] > $n} { return "[string range $s 0 $n]..." }
         return $s
@@ -1988,7 +2682,8 @@ namespace eval ::plugins::BeanScanner {
 
     proc _handle_response {raw} {
         variable last_raw
-        set last_raw $raw
+        # Kept only for Diagnostics, so it is stored redacted.
+        set last_raw [_redact $raw]
         if {[catch { set text [_extract_text $raw] } err]} {
             set_error "Could not read the API response: $err"
             return
@@ -2095,20 +2790,24 @@ namespace eval ::plugins::BeanScanner {
 
     proc set_stage {stage text} {
         variable scan
+        set text [_redact $text]
         set scan(stage) $stage
         set scan(status) $text
         catch { dui item config BeanScanner_capture scan_status -text $text }
+        catch { dui item config BeanScanner_import bsc_import_status -text $text }
         catch { msg "BeanScanner: $stage - $text" }
     }
 
     proc set_error {text} {
         variable scan
         variable last_error
+        set text [_redact $text]
         set last_error $text
         set scan(busy) 0
         set scan(stage) error
         set scan(status) $text
         catch { dui item config BeanScanner_capture scan_status -text $text }
+        catch { dui item config BeanScanner_import bsc_import_status -text $text }
         catch { msg -ERROR "BeanScanner: $text" }
         catch { borg toast "Bean Scanner: $text" 1 }
     }
@@ -2357,6 +3056,9 @@ namespace eval ::dui::pages::BeanScanner_settings {
         return [::plugins::BeanScanner::_page_load "settings page" $page_to_show {
             ::plugins::BeanScanner::apply_defaults
             refresh $page_to_show
+            # v0.14.0: opening Settings brings the model list up to date
+            # (asynchronous; the row repaints when the reply arrives).
+            ::plugins::BeanScanner::models_refresh 600
         }]
     }
 
@@ -2375,11 +3077,12 @@ namespace eval ::dui::pages::BeanScanner_settings {
         set pname [::plugins::BeanScanner::_pick [expr {$p eq "openai"}] "OpenAI" "Anthropic"]
         catch { dui item config $page provider_value -text $pname }
         catch { dui item config $page model_value -text \
-            [::plugins::BeanScanner::model_label [::plugins::BeanScanner::model_id]] }
+            [::plugins::BeanScanner::model_label [::plugins::BeanScanner::model_choice]] }
         switch -- [::plugins::BeanScanner::api_key_source] {
             settings { set ks [translate "Set"] }
-            file     { set ks [translate "From file"] }
-            default  { set ks [translate "Missing"] }
+            file       { set ks [translate "From file"] }
+            file_empty { set ks [translate "File empty"] }
+            default    { set ks [translate "Missing"] }
         }
         catch { dui item config $page apikey_value -text $ks }
         catch { dui item config $page camera_value -text \
@@ -2449,7 +3152,7 @@ namespace eval ::dui::pages::BeanScanner_settings {
         set p [::plugins::BeanScanner::_setting provider anthropic]
         if {$p ne "openai"} { set p anthropic }
         set values [::plugins::BeanScanner::model_choices $p]
-        set cur [::plugins::BeanScanner::model_id]
+        set cur [::plugins::BeanScanner::model_choice]
         set idx [lsearch -exact $values $cur]
         set ::plugins::BeanScanner::settings(model_$p) \
             [lindex $values [expr {($idx + 1) % [llength $values]}]]
@@ -2499,7 +3202,7 @@ namespace eval ::dui::pages::BeanScanner_apikey {
 
         set y [expr {$y + $L(row_pitch)}]
         dui add dtext $page $lx $y -tags key_help \
-            -text [translate "Alternatively, put the key in api_key_anthropic.txt or api_key_openai.txt inside the BeanScanner plugin folder on the tablet -- easier than typing it here. The settings entry wins when both exist."] \
+            -text [translate "Alternatively, put the key in api_key_anthropic.txt or api_key_openai.txt in the plugin's data folder on the tablet (Diagnostics shows the path) -- easier than typing it here. The settings entry wins when both exist."] \
             -font $L(font_caption) -width $L(content_w) -fill $L(fg_muted) \
             -anchor nw -justify left
 
@@ -2726,6 +3429,8 @@ namespace eval ::dui::pages::BeanScanner_capture {
             ::plugins::BeanScanner::clear_photos
             ::plugins::BeanScanner::set_stage idle [translate "Starting the camera..."]
             ::plugins::BeanScanner::_blank_preview
+            # v0.14.0: before a scan, refresh a model list older than a day.
+            ::plugins::BeanScanner::models_refresh
         }]
     }
 
@@ -2885,6 +3590,93 @@ namespace eval ::dui::pages::BeanScanner_review {
     }
 }
 
+# v0.13.0 (de1app PR #374 review, point 5): Use Latest Photo shows the photo,
+# its file name, time and size before anything is uploaded. Send uploads
+# exactly the bytes behind the preview; Cancel uploads nothing.
+namespace eval ::dui::pages::BeanScanner_import {
+
+    proc setup {} {
+        set page [namespace tail [namespace current]]
+        upvar #0 ::plugins::BeanScanner::L L
+        ::plugins::BeanScanner::_page_bg $page
+        set lx $L(left_x)
+        set rx $L(right_x)
+        set cx $L(center_x)
+
+        dui add dtext $page $cx $L(header_title_y) -tags page_title \
+            -text [translate "Send this photo?"] -font $L(font_title) \
+            -width $L(content_w) -fill $L(fg_title) -anchor center -justify center
+        dui add dtext $page $cx $L(header_subtitle_y) -tags subtitle \
+            -text [translate "This is the newest photo in the import folder. Nothing is uploaded until you tap Send."] \
+            -font $L(font_caption) -width $L(content_w) -fill $L(fg_muted) \
+            -anchor center -justify center
+
+        # Photo box (left). The note sits in the box while the photo loads,
+        # or says why there is no preview.
+        set x0 $L(imp_box_x0)
+        set y0 $L(imp_box_y0)
+        set x1 $L(imp_box_x1)
+        set y1 $L(imp_box_y1)
+        ::plugins::BeanScanner::rounded_rect $page $x0 $y0 $x1 $y1 $L(sec_radius) \
+            -fill $L(sec_fill) -outline $L(sec_outline) -width 2 -tags bsc_import_frame
+        set bcx [expr {($x0 + $x1) / 2}]
+        set bcy [expr {($y0 + $y1) / 2}]
+        dui add canvas_item image $page $bcx $bcy -tags bsc_import_photo -anchor center
+        dui add dtext $page $bcx $bcy -tags bsc_import_note -text "" \
+            -font $L(font_body) -width [expr {$x1 - $x0 - 2 * $L(lg)}] \
+            -fill $L(fg_muted) -anchor center -justify center
+
+        # Facts (right), one text item per line.
+        set y $L(imp_box_y0)
+        foreach tag {bsc_import_file bsc_import_taken bsc_import_size bsc_import_folder} {
+            dui add dtext $page $L(imp_col_x) [expr {$y + $L(btn_h) / 2}] -tags $tag -text "" \
+                -font $L(font_body) -width $L(imp_col_w) -fill $L(fg_body) \
+                -anchor w -justify left
+            set y [expr {$y + $L(row_pitch)}]
+        }
+        dui add dtext $page $L(imp_col_x) [expr {$y + $L(md)}] -tags bsc_import_status -text "" \
+            -font $L(font_caption) -width $L(imp_col_w) -fill $L(fg_muted) \
+            -anchor nw -justify left
+
+        dui add dbutton $page $lx $L(bar_y0) [expr {$lx + $L(btn_w_std)}] $L(bar_y1) \
+            -tags bsc_send_photo -label [translate "Send"] \
+            -command [list ::plugins::BeanScanner::_tap $page bsc_send_photo ::plugins::BeanScanner::_import_send] \
+            -label_font $L(font_button) -style bsc_btn_primary
+        # v0.13.3: bsc_ prefix for this page's own tags (canvas tags are
+        # global across plugins; page_title/subtitle keep the shared names
+        # the retheme walk uses on every BeanScanner page).
+        dui add dbutton $page [expr {$rx - $L(btn_w_std)}] $L(bar_y0) $rx $L(bar_y1) \
+            -tags bsc_import_cancel -label [translate "Cancel"] \
+            -command [list ::plugins::BeanScanner::_tap $page bsc_import_cancel ::plugins::BeanScanner::_exit_subpage] \
+            -label_font $L(font_button) -style bsc_btn
+    }
+
+    # File facts and the "Loading" note before the page appears; the photo
+    # itself is read and decoded after it is on screen (_import_fill).
+    proc load {page_to_hide page_to_show args} {
+        return [::plugins::BeanScanner::_page_load "import page" $page_to_show {
+            ::plugins::BeanScanner::_import_prepare $page_to_show
+            # v0.14.0: before a scan, refresh a model list older than a day.
+            ::plugins::BeanScanner::models_refresh
+        }]
+    }
+
+    # A return that skipped load (e.g. a dialog closing over this page)
+    # finds the state cleared by hide; prepare again then.
+    proc show {page_to_hide page_to_show} {
+        if {![::plugins::BeanScanner::_page_is_current $page_to_show]} { return }
+        if {$::plugins::BeanScanner::import(dir) eq ""} {
+            ::plugins::BeanScanner::_import_prepare $page_to_show
+        }
+    }
+
+    # Leaving the page drops the photo and its bytes (mode switches reset
+    # state); a fill still queued for this visit becomes a no-op.
+    proc hide {page_to_hide page_to_show} {
+        ::plugins::BeanScanner::_import_clear
+    }
+}
+
 namespace eval ::dui::pages::BeanScanner_diagnostics {
 
     proc setup {} {
@@ -2934,8 +3726,27 @@ namespace eval ::dui::pages::BeanScanner_diagnostics {
         upvar #0 ::plugins::BeanScanner::cam cam
         set lines [list]
         lappend lines "Version: $::plugins::BeanScanner::version"
-        lappend lines "Provider: [::plugins::BeanScanner::_setting provider anthropic]   Model: [::plugins::BeanScanner::model_id]"
-        lappend lines "API key: [::plugins::BeanScanner::api_key_source]"
+        set mline "Provider: [::plugins::BeanScanner::_setting provider anthropic]   Model: [::plugins::BeanScanner::model_id]"
+        if {[::plugins::BeanScanner::model_choice] eq "auto"} { append mline " (auto: latest Opus)" }
+        lappend lines $mline
+        # v0.14.0: where Anthropic's model list stands.
+        set nm [llength [::plugins::BeanScanner::_models_cached]]
+        if {$nm} {
+            set mline "Model list: $nm from Anthropic, fetched [::plugins::BeanScanner::_fmt_when [::plugins::BeanScanner::_setting_int models_anthropic_at 0]]"
+        } else {
+            set mline "Model list: built-in (nothing fetched from Anthropic yet)"
+        }
+        set mfs $::plugins::BeanScanner::models_fetch(status)
+        if {$mfs ne ""} { append mline "   Last fetch: $mfs" }
+        lappend lines $mline
+        # v0.12.3: where the key comes from and the file path, never the key.
+        set kf [::plugins::BeanScanner::_key_file [::plugins::BeanScanner::_setting provider anthropic]]
+        switch -- [::plugins::BeanScanner::api_key_source] {
+            settings { lappend lines "API key: settings entry" }
+            file       { lappend lines "API key: file $kf" }
+            file_empty { lappend lines "API key: missing ($kf is empty or unreadable)" }
+            default    { lappend lines "API key: missing (no settings entry, no $kf)" }
+        }
         lappend lines "DYE loaded: [::plugins::BeanScanner::_pick [::plugins::BeanScanner::dye_available] {yes} {NO - enable DYE in Extensions}]"
         lappend lines "Camera preference: [::plugins::BeanScanner::_setting camera_pref front]   Capture: [::plugins::BeanScanner::_setting capture_size 1600x1200]"
         set fl [::plugins::BeanScanner::_setting flash_mode off]
@@ -2962,6 +3773,11 @@ namespace eval ::dui::pages::BeanScanner_diagnostics {
             lappend lines "Last capture: [::plugins::BeanScanner::_fmt_bytes $cam(last_bytes)]"
         }
         lappend lines ""
+        set ca [::plugins::BeanScanner::_ca_file]
+        set caok [::plugins::BeanScanner::_pick [expr {$ca ne {} && [file readable $ca]}] {found} {MISSING - scans are refused}]
+        lappend lines "TLS: tls [package provide tls], http [package provide http]   Certificate list: $caok ($ca)"
+        set hc $::plugins::BeanScanner::https_check
+        lappend lines "App https handler: [::plugins::BeanScanner::_https_state]   Unchanged by the last request: [::plugins::BeanScanner::_pick [expr {$hc eq {}}] {no request yet} $hc]"
         set lh $::plugins::BeanScanner::last_http
         set le $::plugins::BeanScanner::last_error
         lappend lines "Last HTTP: [::plugins::BeanScanner::_pick [expr {$lh eq {}}] {none} $lh]"
@@ -2969,7 +3785,9 @@ namespace eval ::dui::pages::BeanScanner_diagnostics {
         if {$::plugins::BeanScanner::last_raw ne ""} {
             lappend lines "Last response: [::plugins::BeanScanner::_short $::plugins::BeanScanner::last_raw 400]"
         }
-        catch { dui item config $page diag_text -text [join $lines "\n"] }
+        # v0.12.3: the stored texts are already redacted; the page text is
+        # redacted once more as a whole, so nothing added later can leak.
+        catch { dui item config $page diag_text -text [::plugins::BeanScanner::_redact [join $lines "\n"]] }
     }
 }
 
@@ -2987,7 +3805,7 @@ namespace eval ::dui::pages::BeanScanner_help {
             -width $L(content_w) -fill $L(fg_title) -anchor center -justify center
 
         set body [join {
-            "1. Put your API key in Settings > API key, or push a file named api_key_anthropic.txt (or api_key_openai.txt) into the BeanScanner plugin folder. A ChatGPT Plus or Claude Pro subscription does NOT include API access -- create a key with pay-as-you-go credit instead. One scan costs a fraction of a cent."
+            "1. Put your API key in Settings > API key, or push a file named api_key_anthropic.txt (or api_key_openai.txt) into the plugin's data folder (Diagnostics shows the path). A ChatGPT Plus or Claude Pro subscription does NOT include API access -- create a key with pay-as-you-go credit instead. One scan costs a fraction of a cent."
             ""
             "2. Tap Scan Bean Bag. The screen becomes a camera: the white circle at the bottom left takes a picture. Photograph every side of the bag that has printing on it -- the roast date is often on the back -- then tap Send (bottom right) to have all the photos read together. The trash circle drops the photos and starts over; the X (top left) cancels. Good light and a steady hand matter more than resolution. The sun circle next to the flash sets how the camera judges brightness: yellow (default) = on what the screen shows, white = the camera's own metering of its whole view."
             ""
@@ -2999,7 +3817,7 @@ namespace eval ::dui::pages::BeanScanner_help {
             ""
             "A scan describes one bag, so a blank field is CLEARED rather than left holding the previous bag's value -- otherwise a bag with no roaster printed on it would inherit the last roaster and your shot history would record a bag that never existed. The review page marks every field that is about to be cleared. If you would rather keep whatever is already there and only fill in the blanks, turn Overwrite existing off."
             ""
-            "4. If the camera will not start, open Diagnostics and tap Probe Camera. If it reports that android.permission.CAMERA is not declared in the app manifest, this build of the app cannot use the camera directly: take the photo with the tablet's own camera app instead, then use Use Latest Photo."
+            "4. If the camera will not start, open Diagnostics and tap Probe Camera. If it reports that android.permission.CAMERA is not declared in the app manifest, this build of the app cannot use the camera directly: take the photo with the tablet's own camera app instead, then tap Use Latest Photo: it shows the photo before anything is sent."
             ""
             "Nothing is written until you press Accept, and the only thing written is DYE's next-shot description. Your shot database and history files are never touched."
         } "\n"]
@@ -3014,10 +3832,9 @@ namespace eval ::dui::pages::BeanScanner_help {
     }
 }
 
-# Entry point used by the settings page's "Use Latest Photo" button: shows the
-# capture page for status feedback, but takes the image from the import folder
-# instead of the camera.
+# Entry point used by the settings page's "Use Latest Photo" button. v0.13.0:
+# opens the import page, which shows the newest photo in the import folder;
+# nothing is uploaded until Send is tapped there.
 proc ::plugins::BeanScanner::start_import {} {
-    clear_result
-    import_latest
+    open_page BeanScanner_import
 }
