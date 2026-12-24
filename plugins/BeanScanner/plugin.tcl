@@ -54,7 +54,7 @@ set plugin_name "BeanScanner"
 namespace eval ::plugins::BeanScanner {
     variable author      "Blastize"
     variable contact     "https://github.com/Blastize/de1app-plugin-BeanScanner"
-    variable version     "0.14.0"
+    variable version     "0.14.1"
     variable name        "Bean Scanner"
     variable description "Photograph a bean bag; the photo goes to Anthropic or OpenAI with your own API key, and the details fill DYE's next shot after you confirm. Needs DYE."
 

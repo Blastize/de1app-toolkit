@@ -1,7 +1,7 @@
 # Lumen
 
 **A glass dashboard home screen for the Decent DE1: grind recommendation, last shot, shot graph and next-shot beans, without opening Settings.**
-Version 0.68.0 · a skin for the Decent DE1app · by Blastize
+Version 0.68.1 · a skin for the Decent DE1app · by Blastize
 
 ![The Lumen home screen in a custom theme: grind tile, last shot, live graph, next-shot strip, and the taskbar with three favorite profile names, the loaded one glowing](docs/home_custom_theme.png)
 
@@ -56,9 +56,14 @@ shot — all reachable without going into Settings. It is built to work with
 GrindAdvisor, DYE, Bean Scanner, ShotHistoryEditor, MaintenanceTracker
 and SDB.
 
-**Version 0.68.0 — every page built, baked and running on the tablet.**
+**Version 0.68.1 — every page built, baked and running on the tablet.**
 
-New in 0.68.0: **the grind follows the bag.** When you step through your
+New in 0.68.1: **Set dose reaches the shot.** With DYE turned on, a dose
+set from the scale showed on the home screen, but the shot was saved with
+the old dose. Now the shot is saved with the dose you see, as it already
+was with the + and - buttons.
+
+Earlier, 0.68.0: **the grind follows the bag.** When you step through your
 bags with the bag arrows, the next-shot GRIND is set to the number the
 grind tile shows for the bag you land on: its recommended grind, or its
 starting estimate when the bag has no shots yet. A bag with no number
@@ -482,7 +487,7 @@ backdrop and let the shadow do the separating.
 | Edit | — | Opens DYE's next-shot editor |
 | − value + steppers | GRIND, DOSE, YIELD — the live value sits between the pills, with the derived ratio under the yield | Each tap one step, the group's own Step link (0.1 / 0.5 / 1.0; grind 0.65.0, dose and yield 0.66.0); hold to repeat, faster the longer you hold (0.65.0) |
 | Scale readout | Live weight, or `Connecting` (then `Tap to retry` after 30 s) / `Connect` / `no scale` | Tares a connected scale; otherwise forces a reconnect |
-| Set dose | — | Stores the current scale weight as the dose |
+| Set dose | — | Stores the current scale weight as the dose of the next shot |
 | Scan bag | — | Bean Scanner |
 
 The bag cycler reads your recent beans through SDB's public API and applies
@@ -822,6 +827,8 @@ clamps its value. Three groups:
   DSx2 stepper performs. Since 0.65.0 the values change in memory at
   once and are written (`save_settings`, and DYE's settings when it is
   loaded) once, 0.7 s after the last step, instead of on every tap.
+  Set dose saves the app's settings at once and, since 0.68.1, keeps
+  DYE's staged dose in step too.
 * **Machine steppers (settings page):** `espresso_temperature` (via the
   core's `change_espresso_temperature`, 70..110), `steam_timeout` +
   `steam_disabled` (0..255, 0 = off), `flush_seconds` (3..254),

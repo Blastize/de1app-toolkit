@@ -6,8 +6,7 @@ package require de1plus 1.0
 #
 #  Author:  Blastize
 #  SPDX-License-Identifier: GPL-3.0-or-later
-#  Version: 0.68.0  (a bag arrow also sets the next-shot grind to that
-#                    bag's grind; see
+#  Version: 0.68.1  (Set dose reaches the shot with DYE running; see
 #                    `variable version`)
 #
 #
@@ -121,7 +120,7 @@ package require de1plus 1.0
 #############################################################################
 
 namespace eval ::lumen {
-    variable version "0.68.0"
+    variable version "0.68.1"
 
     # 0.64.0: this skin's own folder, taken once while skin.tcl is sourced
     # (gui.tcl sources [skin_directory]/skin.tcl). Shipped read-only assets
@@ -5213,6 +5212,8 @@ proc ::lumen::act::open_profiles {} {
 # Writes ::settings(grinder_dose_weight) -- the same field shot.tcl records
 # as the shot's dose. Refuses to store a zero or negative reading, so a
 # mis-tap with nothing on the scale cannot wipe your dose.
+# 0.68.1: staged in DYE too, as adjust_dose does -- at shot start DYE copies
+# its own next_grinder_dose_weight over the app's dose.
 proc ::lumen::act::set_dose_from_scale {} {
     set w ""
     catch { set w $::de1(scale_weight) }
@@ -5221,7 +5222,12 @@ proc ::lumen::act::set_dose_from_scale {} {
         return
     }
     if { [catch {
-        set ::settings(grinder_dose_weight) [format %.1f $w]
+        set new [format %.1f $w]
+        if { [::lumen::data::dye_live] && [info exists ::plugins::DYE::settings(next_grinder_dose_weight)] } {
+            set ::plugins::DYE::settings(next_grinder_dose_weight) $new
+            _save_soon dye
+        }
+        set ::settings(grinder_dose_weight) $new
         save_settings
     } err] } {
         msg -ERROR "Lumen: could not set the dose from the scale: $err"

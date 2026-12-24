@@ -2016,7 +2016,7 @@ namespace eval ::plugins::GrindAdvisor {
         if {$db eq "" || $table eq ""} { return [dict create ok 0] }
         set rows [_fetch_recent $db $table $fields $GA_FETCH_LIMIT]
         set rows [_filter_valid_rows $rows $fields]
-        set conf [_calibration_confidence $rows]
+        set conf [_calibration_confidence [dict get [_bag_on_dial $rows 0] rows]]
         # v3.24.0 (F24): the row's next step, from the same rows (display
         # only, like the score). A failure loses only the step.
         set step ""
@@ -2238,6 +2238,8 @@ namespace eval ::plugins::GrindAdvisor {
         # Bag shot number and channel warning are display extras.
         set bag_shot [_bag_shot_count $current $rows $pos]
         if {$bag_shot ne ""} { dict set rec bag_shot $bag_shot }
+        # v3.38.0: on one dial, as the forecast (the count above is the bag's).
+        set rows [dict get [_bag_on_dial $rows $pos] rows]
         set channel_warning [_channel_warning $current $rows [expr {$pos + 1}]]
         if {$channel_warning ne ""} { dict set rec channel_warning $channel_warning }
 
@@ -3569,7 +3571,10 @@ namespace eval ::plugins::GrindAdvisor {
         set sources {}
         set slopes {}
         set abs_slopes {}
+        # v3.37.1: a bound a source bag was pulled beyond holds nothing here.
+        set broken {}
         foreach bag $picked {
+            lappend broken {*}[_dget $bag range_out]
             lappend ideals [dict get $bag ideal]
             lappend sources [dict get $bag label]
             lappend slopes [dict get $bag m]
@@ -3584,7 +3589,8 @@ namespace eval ::plugins::GrindAdvisor {
             set aim [expr {$GA_EST_AIM_S / double($a_bar)}]
             if {[_median $slopes] < 0} { set aim [expr {-$aim}] }
         }
-        set grind [_clamp_grind [_round_grind [expr {$med + $aim}]]]
+        set range [_open_range $broken]
+        set grind [_clamp_grind [_round_grind [expr {$med + $aim}]] $range]
         set nb [llength $picked]
         # The band: the source bags' spread around the median.
         set sd $GA_EST_BAND_SD_FEW
@@ -3608,10 +3614,10 @@ namespace eval ::plugins::GrindAdvisor {
             label "Start ~[_grind_fmt $grind] (est. from $nbags)" \
             reason "Starting estimate: $rung_txt" \
             sources $sources \
-            median [_clamp_grind [_round_grind $med]] \
+            median [_clamp_grind [_round_grind $med] $range] \
             aim $aim slope $a_bar \
-            band_lo [_clamp_grind [_round_grind [expr {$med - $half}]]] \
-            band_hi [_clamp_grind [_round_grind [expr {$med + $half}]]] \
+            band_lo [_clamp_grind [_round_grind [expr {$med - $half}]] $range] \
+            band_hi [_clamp_grind [_round_grind [expr {$med + $half}]] $range] \
             recal [_dget $recal events] \
             recal_txt [_recal_txt $recal]]
     }
@@ -3651,10 +3657,10 @@ namespace eval ::plugins::GrindAdvisor {
     #  Grinder recalibrated page (Advanced > Shot data) writes it, on Save
     #  and Remove.
     #
-    #  CROSS-BAG USE ONLY: starting_estimate reads the translated copy
-    #  (_bag_data 1). History files, SDB, Bag stats and every within-bag
-    #  fit (the engine's own recommendation for a bag) read the dial as
-    #  recorded; nothing is written back.
+    #  starting_estimate reads the translated copy (_bag_data 1). Since
+    #  v3.38.0 a bag with shots on both sides of an entry is read on one
+    #  dial too, the judged shot's (_bag_on_dial). History, SDB and Bag
+    #  stats show the dial as recorded; nothing is written back.
     #
     #  D = "?": _recal_estimate measures the jump from the bags pulled on
     #  both sides of it. When none can, the shots before it are left out
@@ -4010,6 +4016,93 @@ namespace eval ::plugins::GrindAdvisor {
         dict set out cut $cut
         dict set out cut_keys $cut_keys
         return $out
+    }
+
+    # v3.38.0 (owner 2026-12-24, "Yes, one dial"): the rows as the engine
+    # reads them to judge the shot at `pos`: that shot's bag on THAT shot's
+    # dial (not today's: an old History card pairs its grind with its own
+    # answer). Each older shot of the bag gets every logged jump between it
+    # and the judged one. An entry of unknown size ("?") is not measured
+    # here (the bag itself would be the evidence): the bag's shots before it
+    # are left out. Rows up to `pos`, other bags and undated rows are
+    # returned as given, so `pos` still points at the judged shot. Always
+    # call it with the rows as recorded, never with its own result.
+    #
+    # {rows moved left by}: how many shots moved and were left out, and the
+    # different moves, newest first. moved 0 left 0 = the rows untouched.
+    proc _bag_on_dial {rows pos} {
+        set none [dict create rows $rows moved 0 left 0 by {}]
+        set log [_recal_log $rows]
+        if {[llength $log] == 0} { return $none }
+        set judged [lindex $rows $pos]
+        set ts0 [_dget $judged timestamp]
+        if {![string is integer -strict $ts0]} { return $none }
+        set cut ""
+        set jumps {}
+        foreach e $log {
+            lassign $e c d
+            if {$ts0 <= $c} { break }
+            if {$d eq "?"} {
+                set cut $c
+                set jumps {}
+            } else {
+                lappend jumps $e
+            }
+            set last $c
+        }
+        if {$cut eq "" && [llength $jumps] == 0} { return $none }
+        set cur [_shot_from_row $judged]
+        if {[dict size $cur] == 0} { return $none }
+        # Without a bean the engine takes every row as the bag; so does this.
+        set has_bag [dict exists $cur bag_key]
+        set out [lrange $rows 0 $pos]
+        set moved 0
+        set left 0
+        set by {}
+        foreach r [lrange $rows $pos+1 end] {
+            set ts [_dget $r timestamp]
+            if {![string is integer -strict $ts] || $ts > $last \
+                    || ($has_bag && [_bag_key $r] ne [dict get $cur bag_key])} {
+                lappend out $r
+                continue
+            }
+            if {$cut ne "" && $ts <= $cut} {
+                incr left
+                continue
+            }
+            set add 0.0
+            foreach e $jumps {
+                if {$ts <= [lindex $e 0]} { set add [expr {$add + [lindex $e 1]}] }
+            }
+            set g [_to_float [_dget $r grind]]
+            if {$g ne "" && abs($add) > 1e-9} {
+                dict set r grind [expr {round(($g + $add) * 1e6) / 1e6}]
+                incr moved
+                set a [format %+.1f $add]
+                if {$a ni $by} { lappend by $a }
+            }
+            lappend out $r
+        }
+        if {$moved == 0 && $left == 0} { return $none }
+        return [dict create rows $out moved $moved left $left by $by]
+    }
+
+    # Why?'s Dial row and Calculation details, "" for a bag on one dial.
+    proc _dial_txt {rec} {
+        if {![dict exists $rec dial moved]} { return "" }
+        set d [dict get $rec dial]
+        set out {}
+        set why "grinder recalibrated"
+        if {[dict get $d moved] > 0} {
+            lappend out "[_plural [dict get $d moved] {older shot}] read [join [dict get $d by] { / }]"
+        }
+        if {[dict get $d left] > 0} {
+            set w "[_plural [dict get $d left] {older shot}] left out"
+            if {[llength $out] > 0} { set w "[dict get $d left] left out" }
+            lappend out $w
+            set why "recalibrated, jump unknown"
+        }
+        return "[join $out {, }] ($why)"
     }
 
     # One plain sentence per recalibration in force, "" with none.
@@ -4562,6 +4655,38 @@ namespace eval ::plugins::GrindAdvisor {
         return [dict create grind $g time $t yield $ya set_yield $ys]
     }
 
+    # v3.37.2: a shot stopped before the target with almost nothing in the
+    # cup (3 g of 38 g at 22 s, a puck barely letting water through). It is
+    # no choke (_choke_info needs the target time) and _norm_time drops so
+    # small a cup, so its 22 s read as a fast shot: "finer by 1.0".
+    #
+    # Under this share of the average flow the target needs (set yield over
+    # target time) its time says nothing about the grind. A quarter: 3 g at
+    # 22 s is 0.10 and 14 g at 10 s 1.03, and none of the owner's 70 shots
+    # that ran under 22 s would have been under 0.25 if stopped from 10 s
+    # on (2026-12-24 history, weight curves).
+    variable GA_STOPPED_FLOW_FRAC 0.25
+
+    # {} unless the row is such a shot, else {time yield set_yield}. Asked
+    # only by _forecast_rec's single-shot fallback, never of a choke. A cup
+    # of 0 g is a missing scale, not a stopped shot.
+    proc _stopped_info {row} {
+        variable GA_OUTLIER
+        variable GA_STOPPED_FLOW_FRAC
+        set ya [_to_float [_dget $row actual_yield]]
+        set ys [_to_float [_dget $row set_yield]]
+        set t  [_duration_seconds [_dget $row duration]]
+        if {$ya eq "" || $ys eq "" || $t eq ""} { return {} }
+        if {$ya <= 0 || $ys <= 0 || $t <= 0} { return {} }
+        if {$ys - $ya <= $GA_OUTLIER} { return {} }
+        # Only a cup _norm_time refused; a plausible one adjusts the time.
+        set bare $row
+        dict unset bare actual_yield
+        if {[lindex [_norm_time $row] 0] != [lindex [_norm_time $bare] 0]} { return {} }
+        if {$ya / double($t) >= $GA_STOPPED_FLOW_FRAC * $ys / double([_forecast_target])} { return {} }
+        return [dict create time $t yield $ya set_yield $ys]
+    }
+
     # v3.27.0 -- a choke is never "a few seconds slow" (owner 2026-10-16).
     # Goji at 7.9 gave 1.3 g of 38 g when it was stopped at 34.6 s; the
     # first-shot step read that as a 38 g shot 6.6 s slow and answered 9.0,
@@ -4629,6 +4754,7 @@ namespace eval ::plugins::GrindAdvisor {
     proc _bag_forecast_shots {rows fields start} {
         set out {}
         set excluded 0
+        set grinds {}
         set nrows [llength $rows]
         if {$start >= $nrows} { return [dict create shots {} excluded 0] }
         set cur [_shot_from_row [lindex $rows $start]]
@@ -4641,6 +4767,8 @@ namespace eval ::plugins::GrindAdvisor {
             set sh [_shot_from_row $r]
             if {[dict size $sh] == 0} { continue }
             if {$has_bag && ![_same_bag $cur $sh]} { continue }
+            # v3.37.1: every grind pulled on the bag, counted or not.
+            lappend grinds [dict get $sh grind]
             if {[_variant_skip $r $from $fields [lindex $from 0] tk]} { continue }
             if {[_is_outlier $r]} { incr excluded; continue }
             lassign [_norm_time $r] tnorm active
@@ -4648,7 +4776,11 @@ namespace eval ::plugins::GrindAdvisor {
             lappend out [dict create grind [dict get $sh grind] \
                 t_raw [dict get $sh duration] t_norm $tnorm norm_active $active]
         }
-        return [dict create shots $out excluded $excluded]
+        set res [dict create shots $out excluded $excluded]
+        # v3.37.1: only when it happened, so every other dict stays as before.
+        set broken [_range_out $grinds]
+        if {[llength $broken] > 0} { dict set res range_out $broken }
+        return $res
     }
 
     # Recency-weighted least-squares of y vs grind (ynorm=1 -> t_norm,
@@ -4695,8 +4827,8 @@ namespace eval ::plugins::GrindAdvisor {
         return [dict create ok 1 m $m b $b r2 $r2 normalized $normalized]
     }
 
-    proc _forecast_round {x} {
-        return [_clamp_grind [_round_grind $x]]
+    proc _forecast_round {x {range {}}} {
+        return [_clamp_grind [_round_grind $x] $range]
     }
 
     # Hold a recommendation to the ground the bag has actually been pulled on,
@@ -4843,7 +4975,7 @@ namespace eval ::plugins::GrindAdvisor {
             active $active times $ts raw $raw next $i]
     }
 
-    proc _ladder_small {shots} {
+    proc _ladder_small {shots {range {}}} {
         variable GA_S_PER_STEP_DEFAULT
         variable GA_DAMP
         variable GA_SLOPE_MIN
@@ -4897,7 +5029,7 @@ namespace eval ::plugins::GrindAdvisor {
         # (0.1 s/grind), and dividing a 5-second error by that asks for a
         # 25-step move.
         lassign [_limit_to_evidence $shots [expr {$grind + $change}]] want limited widened
-        set next [_forecast_round $want]
+        set next [_forecast_round $want $range]
         set fc [dict create method $method next $next m "" b "" r2 "" r2raw "" \
             n $n normalized $normalized predicted_time "" s_per_step $sps reason_core $rc \
             limited $limited]
@@ -4963,9 +5095,10 @@ namespace eval ::plugins::GrindAdvisor {
     # seconds the line still misses the target by there. miss is
     # |m * (limit - ideal)|, which equals |target - t_at_limit|.
     proc _reach_miss {m ideal lo hi} {
-        if {$ideal < $lo} {
+        # v3.37.1: an open bound ("", _open_range) is never a limit.
+        if {$lo ne "" && $ideal < $lo} {
             set lim $lo
-        } elseif {$ideal > $hi} {
+        } elseif {$hi ne "" && $ideal > $hi} {
             set lim $hi
         } else {
             return {}
@@ -5014,6 +5147,17 @@ namespace eval ::plugins::GrindAdvisor {
     proc _reach_line {rec} {
         if {![_reach_out $rec]} { return "" }
         return "[_fmt_num [dict get $rec target]] s is out of reach by grind on this bag: change dose or yield instead."
+    }
+
+    # v3.37.1: the amber line when a grind of the bag lies outside the range
+    # setting (rec key `range_out`), else "" (and for a rec saved before).
+    proc _range_line {rec} {
+        if {[_dget $rec range_out] eq ""} { return "" }
+        set lo [dict get $rec grinder_min]
+        set hi [dict get $rec grinder_max]
+        set sep "-"
+        if {$lo < 0} { set sep " to " }
+        return "Your grinder range is set to [_fmt_num $lo]$sep[_fmt_num $hi]. Change it in Grind Advisor."
     }
 
     # v3.25.0: "Choked: only 2.1 g of 38 g in 50.1 s" when the shot a rec
@@ -5090,6 +5234,19 @@ namespace eval ::plugins::GrindAdvisor {
         set ce [_to_float [_dget $rec cup_expect]]
         if {$ce eq ""} { return "Not counted: $y g out, no expected time $is" }
         return "Not counted: $y g out, expect [_num1 $ce] s $is"
+    }
+
+    # v3.37.2: the popup's and the tile's words for a shot stopped early
+    # (_stopped_info), "" for any other rec; then the technical side.
+    proc _stopped_line {rec} {
+        if {![dict exists $rec stopped yield]} { return "" }
+        set c [dict get $rec stopped]
+        return "Stopped early: [_num1 [dict get $c yield]] g of [_num1 [dict get $c set_yield]] g, not judged"
+    }
+    proc _stopped_txt {rec} {
+        if {![dict exists $rec stopped yield]} { return "" }
+        set c [dict get $rec stopped]
+        return "not judged ([_fmt_num [dict get $c yield]]g of [_fmt_num [dict get $c set_yield]]g in [_fmt_num [dict get $c time]]s)"
     }
 
     # The technical side, for Why? and Calculation details: advice first
@@ -5184,6 +5341,8 @@ namespace eval ::plugins::GrindAdvisor {
     #              clock time can point the other way)
     #   reach      the out-of-reach sentence, or ""
     #   warning    the channeling warning in plain words, or ""
+    #   range      _range_line's sentence (v3.37.1); the key only exists
+    #              when a grind of the bag lies outside the range setting
     #   short      one line for a skin tile, about 55 characters at most
     #              (Lumen's tile note is one line of ~560 px)
     proc _plain_words {rec} {
@@ -5285,6 +5444,9 @@ namespace eval ::plugins::GrindAdvisor {
         if {$choke ne ""} {
             dict set out time_line "$choke, $go"
         }
+        # v3.37.2: a shot stopped early is judged on nothing.
+        set stop [_stopped_line $rec]
+        if {$stop ne ""} { dict set out time_line $stop }
         # v3.36.1 (owner 2026-12-20: 'Say "back to 13.3"'): a not-counted
         # shot pulled at another grind than the bag's names the bag's grind
         # ("back to 13.3"), not a move it never measured ("coarser by 0.3").
@@ -5294,9 +5456,14 @@ namespace eval ::plugins::GrindAdvisor {
         }
 
         dict set out reach [_reach_line $rec]
+        set rline [_range_line $rec]
+        if {$rline ne ""} { dict set out range $rline }
         # The rule (_channel_warning) is "much faster than the recent shots
         # at about this grind": say that, then the likely cause.
-        if {[dict exists $rec channel_warning]} {
+        # v3.37.2: not of a shot stopped early, whose time says nothing.
+        if {$stop ne ""} {
+            dict set out warning ""
+        } elseif {[dict exists $rec channel_warning]} {
             dict set out warning "Much faster than recent shots at this grind: check puck prep"
         } elseif {[dict size $sg] > 0} {
             # v3.27.0: shots at one grind far apart are the puck, not the
@@ -5328,6 +5495,8 @@ namespace eval ::plugins::GrindAdvisor {
             dict set out short "$tgt s is out of reach by grind: change dose or yield"
         } elseif {$choke ne ""} {
             dict set out short "$choke, $go"
+        } elseif {$stop ne ""} {
+            dict set out short $stop
         } elseif {$var} {
             dict set out short [dict get $cw short]
         } elseif {[dict size $sg] > 0} {
@@ -5360,11 +5529,14 @@ namespace eval ::plugins::GrindAdvisor {
         if {$lim ne ""} {
             return "at the grinder's end: at [_fmt_num $lim] the fit predicts [format %.1f [dict get $rec reach t_at_limit]]s, within [_fmt_num $GA_REACH_TOL]s of the ${tgt}s target"
         }
+        if {[_dget $rec range_out] ne ""} {
+            return "not limited: a grind of this bag is outside the range setting"
+        }
         return "inside the grinder range"
     }
 
     # The ladder: choose the rung by eligible count n.
-    proc _compute_forecast {shots} {
+    proc _compute_forecast {shots {range {}}} {
         variable GA_MIN_SHOTS
         variable GA_M_MIN
         variable GA_R2_MIN
@@ -5386,7 +5558,7 @@ namespace eval ::plugins::GrindAdvisor {
                     # claims to be nudging from the last shot.
                     set r2 [dict get $reg r2]
                     if {$r2 ne "" && $r2 < $GA_R2_MIN} {
-                        set fb [_ladder_small $shots]
+                        set fb [_ladder_small $shots $range]
                         dict set fb method regression_untrusted
                         dict set fb n $n
                         dict set fb r2 $r2
@@ -5406,7 +5578,7 @@ namespace eval ::plugins::GrindAdvisor {
                     # only. r2 stays empty: the refused fit's R2 must not
                     # reach the Curve view's wording.
                     if {$m > 0} {
-                        set fb [_ladder_small $shots]
+                        set fb [_ladder_small $shots $range]
                         dict set fb method regression_untrusted
                         dict set fb n $n
                         dict set fb reason_core \
@@ -5418,7 +5590,7 @@ namespace eval ::plugins::GrindAdvisor {
                     # pulled on. See _limit_to_evidence.
                     set ideal [expr {($target - $b) / double($m)}]
                     lassign [_limit_to_evidence $shots $ideal] want limited widened
-                    set next [_forecast_round $want]
+                    set next [_forecast_round $want $range]
                     set pred [expr {$m*$next + $b}]
                     set regraw [_weighted_regression $shots 0]
                     set r2raw [expr {[dict get $regraw ok] ? [dict get $regraw r2] : ""}]
@@ -5440,13 +5612,13 @@ namespace eval ::plugins::GrindAdvisor {
             } else {
                 set why [dict get $reg why]
             }
-            set fb [_ladder_small $shots]
+            set fb [_ladder_small $shots $range]
             dict set fb method regression_fallback
             dict set fb reason_core "Regression fallback: $why"
             dict set fb n $n
             return $fb
         }
-        return [_ladder_small $shots]
+        return [_ladder_small $shots $range]
     }
 
     proc _forecast_reason {fc next} {
@@ -5510,7 +5682,17 @@ namespace eval ::plugins::GrindAdvisor {
         variable GA_ON_TARGET_TOL
         set cur [_shot_from_row [lindex $rows $pos]]
         if {[dict size $cur] == 0} { return {} }
+        # v3.38.0: a bag pulled on both sides of a logged recalibration is
+        # read on this shot's dial. The range bounds (v3.37.1) are still
+        # judged on what the dial read, so they come from the rows as given.
+        set dial [_bag_on_dial $rows $pos]
+        set twodials [expr {[dict get $dial moved] > 0 || [dict get $dial left] > 0}]
+        if {$twodials} {
+            set broken [_dget [_bag_forecast_shots $rows $fields $pos] range_out]
+            set rows [dict get $dial rows]
+        }
         set elig [_bag_forecast_shots $rows $fields $pos]
+        if {!$twodials} { set broken [_dget $elig range_out] }
         set shots [dict get $elig shots]
         set cchoke [_choke_info [lindex $rows $pos]]
         # v3.33.0: 1 when this shot is a variant (_variant_skip, the test
@@ -5521,6 +5703,8 @@ namespace eval ::plugins::GrindAdvisor {
         set cvar [_variant_skip [lindex $rows $pos] [lrange $rows $pos end] $fields [lindex $rows $pos] tk]
         # v3.27.0: 1 when a choke's judged time set the step (Why? says so).
         set cstep 0
+        # v3.37.2: set when the only shot to go by was stopped early.
+        set cstop {}
         if {[llength $shots] == 0} {
             lassign [_norm_time [lindex $rows $pos]] tn ac
             if {$tn eq ""} { set tn [dict get $cur duration]; set ac 0 }
@@ -5530,15 +5714,22 @@ namespace eval ::plugins::GrindAdvisor {
                 set tn [_choke_judged $cchoke]
                 set ac 0
                 set cstep 1
+            } elseif {!$cvar} {
+                set cstop [_stopped_info [lindex $rows $pos]]
             }
             set shots [list [dict create grind [dict get $cur grind] \
                 t_raw [dict get $cur duration] t_norm $tn norm_active $ac]]
         }
-        set fc [_compute_forecast $shots]
+        # v3.37.1: the range without the bounds this bag's own grinds break.
+        set range [_open_range $broken]
+        set fc [_compute_forecast $shots $range]
         set grind [dict get $cur grind]
         set actual [dict get $cur duration]
         set target [_forecast_target]
         if {$cvar && [llength [dict get $elig shots]] == 0} { dict set fc next $grind }
+        # v3.37.2: a shot stopped early moves nothing (an older choke's floor,
+        # below, still can).
+        if {[dict size $cstop] > 0} { dict set fc next $grind }
         set next [dict get $fc next]
         # v3.25.0: never hand back a grind that choked on this bag, or
         # anything finer (_choke_info). When the ladder or the fit lands
@@ -5567,9 +5758,9 @@ namespace eval ::plugins::GrindAdvisor {
                     / double($GA_S_PER_STEP_DEFAULT) * $GA_DAMP}]
                 set how step
             }
-            set want [_forecast_round $want]
+            set want [_forecast_round $want $range]
             if {$want <= $floor} {
-                set want [_forecast_round [expr {$floor + [_safe_rounding_increment]}]]
+                set want [_forecast_round [expr {$floor + [_safe_rounding_increment]}] $range]
             }
             if {$want > $next} {
                 set next $want
@@ -5602,7 +5793,19 @@ namespace eval ::plugins::GrindAdvisor {
             grinder_min $gmin grinder_max $gmax]
         # v3.18.0: here, not in _decorate_rec, so History cards, the per-bag
         # recommendation cache and the saved rec all carry it.
-        dict set rec reach [_reach $fc $shots $gmin $gmax]
+        dict set rec reach [_reach $fc $shots {*}$range]
+        # v3.37.1: NEW key, the bounds dropped (min / max), only when one was
+        # (Lumen reads it nowhere; read with dict exists).
+        if {[llength $broken] > 0} { dict set rec range_out $broken }
+        # v3.38.0: NEW key {moved left by}, only when the bag was read on one
+        # dial (Lumen reads it nowhere; read with dict exists).
+        if {$twodials} {
+            dict unset dial rows
+            dict set rec dial $dial
+        }
+        # v3.37.2: NEW key {time yield set_yield}, only at a shot stopped
+        # early (Lumen reads it nowhere; read with dict exists).
+        if {[dict size $cstop] > 0} { dict set rec stopped $cstop }
         # v3.36.0: NEW key, 1 when the evidence hold was widened (Lumen reads
         # it nowhere; read with dict exists).
         if {[dict exists $fc widened] && [dict get $fc widened]} { dict set rec widened 1 }
@@ -5716,10 +5919,39 @@ namespace eval ::plugins::GrindAdvisor {
         return [list $lo $hi]
     }
 
-    proc _clamp_grind {value} {
+    # v3.37.1 -- a grinder outside the set range. The range is a setting most
+    # people never open (0-50), and every answer was clamped to it: a first
+    # shot at 65 got "65 -> 50, finer by 15". A grind that was really pulled
+    # proves the bound it lies beyond wrong, so for that bag the bound is
+    # dropped (no clamp to it, no reach test against it) and the popup says
+    # so (_range_line). The other bound holds. Judged on what the dial read,
+    # never on a grind translated to today's dial (_recal_onedial).
+
+    # Which bounds these grinds break: {}, min, max or both.
+    proc _range_out {grinds} {
         lassign [_grinder_range] lo hi
-        if {$value < $lo} { return $lo }
-        if {$value > $hi} { return $hi }
+        set out {}
+        foreach g $grinds {
+            if {$g < $lo && "min" ni $out} { lappend out min }
+            if {$g > $hi && "max" ni $out} { lappend out max }
+        }
+        return [lsort -decreasing $out]
+    }
+
+    # The range as {lo hi} with each bound in `broken` open ("").
+    proc _open_range {broken} {
+        lassign [_grinder_range] lo hi
+        if {"min" in $broken} { set lo "" }
+        if {"max" in $broken} { set hi "" }
+        return [list $lo $hi]
+    }
+
+    # range: an _open_range, or nothing for the setting as it stands.
+    proc _clamp_grind {value {range {}}} {
+        if {[llength $range] != 2} { set range [_grinder_range] }
+        lassign $range lo hi
+        if {$lo ne "" && $value < $lo} { return $lo }
+        if {$hi ne "" && $value > $hi} { return $hi }
         return $value
     }
 
@@ -6093,8 +6325,8 @@ namespace eval ::plugins::GrindAdvisor {
             append sub "  [format %c 0xB7]  [dict get $P conf]"
         }
         set tail [list $sub [dict get $P time_line]]
-        foreach k {reach warning} {
-            if {[dict get $P $k] ne ""} { lappend tail "[format %c 0x26A0] [dict get $P $k]" }
+        foreach k {reach warning range} {
+            if {[_dget $P $k] ne ""} { lappend tail "[format %c 0x26A0] [dict get $P $k]" }
         }
         # v3.19.1: the recipe line too (this fallback has no Why? button).
         set recipe {}
@@ -6588,6 +6820,7 @@ namespace eval ::plugins::GrindAdvisor {
                 set alerts {}
                 if {[dict get $P reach] ne ""}   { lappend alerts "$sign [dict get $P reach]" }
                 if {[dict get $P warning] ne ""} { lappend alerts "$sign [dict get $P warning]" }
+                if {[_dget $P range] ne ""}      { lappend alerts "$sign [dict get $P range]" }
                 set recipe {}
                 if {[dict exists $rec dose]} { lappend recipe "[_num1 [dict get $rec dose]] g in" }
                 if {[dict exists $rec set_yield]} {
@@ -7394,6 +7627,10 @@ namespace eval ::plugins::GrindAdvisor {
             # plain "Choked: ..." line).
             set ctxt [_choke_txt $rec]
             if {$ctxt ne ""} { lappend rows "Choke" $ctxt }
+            set stxt [_stopped_txt $rec]
+            if {$stxt ne ""} { lappend rows "Stopped early" $stxt }
+            set dtxt [_dial_txt $rec]
+            if {$dtxt ne ""} { lappend rows "Dial" $dtxt }
             lappend rows "Rounded" "to [_fmt_num [dict get $rec rounding_increment]] \u2192 [_fmt_num [dict get $rec next]]" \
                 "Grinder range" "[_fmt_num [dict get $rec grinder_min]] \u2013 [_fmt_num [dict get $rec grinder_max]]"
             set nrows [expr {[llength $rows] / 2}]
@@ -7827,12 +8064,14 @@ namespace eval ::plugins::GrindAdvisor {
             set rec [_forecast_rec $rows $fields $pos]
             set bag_shot [_bag_shot_count $current $rows $pos]
             if {$bag_shot ne ""} { dict set rec bag_shot $bag_shot }
-            set warning [_channel_warning $current $rows [expr {$pos + 1}]]
+            # v3.38.0: the warning and the confidence on one dial, as the popup.
+            set drows [dict get [_bag_on_dial $rows $pos] rows]
+            set warning [_channel_warning $current $drows [expr {$pos + 1}]]
             if {$warning ne ""} { dict set rec channel_warning $warning }
             # The confidence that shot's popup showed (as _decorate_rec,
             # display only): the plain reason in l3, read only when shown.
             if {[_setting history_show_reason 1]} {
-                set conf [_calibration_confidence [lrange $rows $pos end]]
+                set conf [_calibration_confidence [lrange $drows $pos end]]
                 if {[dict get $conf ok]} { dict set rec confidence_band [dict get $conf band] }
             }
 
@@ -7902,6 +8141,10 @@ namespace eval ::plugins::GrindAdvisor {
                 # v3.25.0: a choke's time is when it was stopped, not slow.
                 if {[_choke_line $rec] ne ""} {
                     set how "choked: [_num1 [dict get $rec choke yield]] g of [_num1 [dict get $rec choke set_yield]] g"
+                }
+                # v3.37.2: nor is a shot stopped early fast.
+                if {[_stopped_line $rec] ne ""} {
+                    set how "stopped early: [_num1 [dict get $rec stopped yield]] g of [_num1 [dict get $rec stopped set_yield]] g"
                 }
                 if {$adj} {
                     lappend l1 "[_num1 $tu] s yield-adjusted ($how)"
@@ -8336,6 +8579,18 @@ namespace eval ::plugins::GrindAdvisor {
             return [dict create ok 0 summary "No bean/bag columns detected in SDB."]
         }
         set rows [_filter_valid_rows [_fetch_recent $db $table $fields 600] $fields]
+        # v3.37.1: bag key -> the range bounds its grinds break, read before
+        # any grind is moved to today's dial.
+        set broken [dict create]
+        foreach r $rows {
+            set g [_to_float [_dget $r grind]]
+            if {$g eq ""} { continue }
+            foreach side [_range_out [list $g]] {
+                set k [_bag_key $r]
+                if {$k eq ""} { set k "(no bag info)" }
+                dict set broken $k $side 1
+            }
+        }
         set recal {}
         if {$onedial} {
             set recal [_recal_onedial $rows]
@@ -8474,7 +8729,11 @@ namespace eval ::plugins::GrindAdvisor {
                 # a trend is NOT assessed (reach_unassessed): never shown as
                 # out of reach, never as its clamped "Ideal", never a seed.
                 set raw [expr {($target - $b) / double($m)}]
-                lassign [_grinder_range] rlo rhi
+                # v3.37.1: without the bounds this bag's grinds break.
+                set bout [dict keys [_dget $broken $k]]
+                if {[llength $bout] > 0} { dict set bag range_out $bout }
+                set range [_open_range $bout]
+                lassign $range rlo rhi
                 dict set bag ideal_raw $raw
                 set gdistinct {}
                 foreach p $pts {
@@ -8504,7 +8763,7 @@ namespace eval ::plugins::GrindAdvisor {
                     # range keeps its number whatever the R2 (unchanged).
                     dict set bag reach_untracked 1
                 }
-                dict set bag ideal [_clamp_grind $raw]
+                dict set bag ideal [_clamp_grind $raw $range]
                 set drift_txt ""
                 if {[llength $draws] >= 6 && $t_first ne ""} {
                     set dpts {}
@@ -9048,6 +9307,10 @@ namespace eval ::plugins::GrindAdvisor {
             "Current grind: [_fmt_num [dict get $rec grind]]" \
             "Target time: [_fmt_num [dict get $rec target]]s" \
             "Actual time: [_fmt_num [dict get $rec actual]]s"]
+        set stopped_txt [_stopped_txt $rec]
+        if {$stopped_txt ne ""} { lappend lines "Stopped early: $stopped_txt" }
+        set dial_txt [_dial_txt $rec]
+        if {$dial_txt ne ""} { lappend lines "Dial: $dial_txt" }
         if {[dict get $rec method] eq "regression"} {
             lappend lines \
                 "Learned slope m: [_fmt_num [dict get $rec m]] s/grind" \
@@ -10632,10 +10895,10 @@ namespace eval ::dui::pages::GrindAdvisor_recal {
         variable draft_clock
         variable shots
         if {$draft_unsure} {
-            return [translate "Not sure: Grind Advisor measures the jump from a bag pulled on both dials. Without one, it leaves the older bags out of new-bag starts."]
+            return [translate "Not sure: for new-bag starts, Grind Advisor measures the jump from a bag pulled on both dials, or leaves the older bags out. A bag pulled on both dials goes by its newer shots only."]
         }
         if {$draft_d == 0} {
-            return [translate "Set how far the numbers moved: the new reading minus the old one for the same grind. Only new-bag starts use this; your shot history is not changed."]
+            return [translate "Set how far the numbers moved: the new reading minus the old one for the same grind. New-bag starts and bags pulled on both dials use this; your shot history is not changed."]
         }
         set g 3.0
         lassign [_index_of $draft_clock] idx exact
@@ -10644,7 +10907,7 @@ namespace eval ::dui::pages::GrindAdvisor_recal {
             if {$v ne ""} { set g $v }
         }
         set g_new [expr {round(($g + $draft_d) * 10) / 10.0}]
-        return "[_d_text]: a shot at [::plugins::GrindAdvisor::_grind_fmt $g] on the old dial counts as [::plugins::GrindAdvisor::_grind_fmt $g_new] on today's dial. [translate {Only new-bag starts use this; your shot history is not changed.}]"
+        return "[_d_text]: a shot at [::plugins::GrindAdvisor::_grind_fmt $g] on the old dial counts as [::plugins::GrindAdvisor::_grind_fmt $g_new] on today's dial. [translate {New-bag starts and bags pulled on both dials use this; your shot history is not changed.}]"
     }
 
     # A virtual width (2560 basis) in physical pixels, for _fit_text.
@@ -10814,6 +11077,8 @@ namespace eval ::dui::pages::GrindAdvisor_recal {
         variable slot
         set ::plugins::GrindAdvisor::settings(grinder_recal) [lsort -integer -index 0 $new]
         ::plugins::GrindAdvisor::save_settings
+        # v3.38.0: a bag's own answer depends on the log now.
+        ::plugins::GrindAdvisor::invalidate_bag_rec_cache
         set log [::plugins::GrindAdvisor::_recal_entries]
         set slot [llength $log]
         set i 0
@@ -10839,7 +11104,7 @@ namespace eval ::dui::pages::GrindAdvisor_recal {
         _store $new [lindex $e 0]
         catch { msg "GrindAdvisor: grinder recalibration saved: $e (log now: $log)" }
         _load_slot
-        set msg_txt [translate "Saved. New bags now start on today's dial."]
+        set msg_txt [translate "Saved. New bags start on today's dial; a bag in use is read on it from its next shot."]
         _paint
     }
 

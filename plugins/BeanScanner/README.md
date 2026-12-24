@@ -1,7 +1,7 @@
 # Bean Scanner
 
 **Photograph the coffee bag. Claude or GPT reads the label and fills DYE's next shot after you confirm.**
-Version 0.14.0 · a plugin for the Decent DE1app · by Blastize
+Version 0.14.1 · a plugin for the Decent DE1app · by Blastize
 
 ![The camera page: shutter circle, flash, flip camera, trash and Send](docs/camera.jpg)
 

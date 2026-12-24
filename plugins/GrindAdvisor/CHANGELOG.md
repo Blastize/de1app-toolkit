@@ -4,6 +4,53 @@ Entries follow the CLAUDE.md doc cap (about 15 lines each; entries that added or
 capability keep their full write-path description). The long pre-trim entries survive in the
 Desktop archive snapshot of each version ("GrindAdvisor Archive/GrindAdvisor vX.Y.Z").
 
+## v3.38.0 (one dial inside a bag) - 2026-12-24 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; the current bag still 13.6 -> 13.5; the new path only checked offline, no bag spans an entry)
+
+Base: v3.37.2 (archived, on the tablet). Minor, protocol lane (engine). Review 2026-12-24 finding GA-002. The owner was
+asked "After a mid-bag recalibration, should GrindAdvisor read the whole bag on one dial?" and answered 2026-12-24:
+"Yes, one dial". This replaces v3.26.0's "a bag reads the dial as recorded" for bags on both sides of a logged entry.
+- Bug: recalibrate mid-bag by +5, log it, pull at 8.9: old and new numbers were fitted together, "3.5, finer by 5.4".
+- `_bag_on_dial` (new): the judged shot's bag on THAT shot's dial (every logged jump between an older shot and it), for
+  `_forecast_rec`, the channel warning and the confidence. "?" entries are not measured here: only the shots since count.
+  A bag on one side of every entry gets its rows back untouched. The range bounds (3.37.1) still come from the raw dial.
+- New rec key `dial`, only when it happens; Why? row "Dial" (`_dial_txt`). Shown grinds, History, SDB, Bag stats as
+  recorded. Grinder recalibrated: page texts corrected; Save / Remove drop the cached per-bag answers.
+- Replay (2026-12-24 history, 325 shots on 29 bags, v3.37.2 archive vs 3.38.0): no line changes; no bag has shots on both
+  sides of the 27 Sep entry (14 before, 15 after). A made-up entry inside one bag changes that bag's lines only.
+- Tests: pass_3.38.0_offline.tcl 42 PASS (v3.37.2 archive fails); pass_3.26.0's per-shot SAME -> v3.37.2 archive.
+- Safety status: no write added, moved or removed; GA writes only its settings and last_recommendation.tdb.
+
+## v3.37.2 (a choke stopped early) - 2026-12-24 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; the new words only checked offline, no such shot in the history)
+
+Base: v3.37.1 (archived, on the tablet). Patch, protocol lane (engine). Review 2026-12-24 finding GA-001.
+- Bug: a new bag chokes and is stopped at 22 s with 3 g of 38 g. It ended before the target, so it is no choke
+  (3.25.0); `_norm_time` drops the 3 g; the single-shot fallback read 22 s as a fast shot: "finer by 1.0".
+- Rule, only in that fallback (`_stopped_info`, new): the cup was refused as implausible, the shot is no choke and
+  no variant, and its average flow is under GA_STOPPED_FLOW_FRAC 0.25 of set yield / target time. The grind stays;
+  an older choke's floor can still raise it. 14 g at 10 s says finer, 3 g at 34 s is a choke, 0 g (no scale) as before.
+- Words: "Stopped early: 3 g of 38 g, not judged" on the popup, tile, toast and plain dialog, without "check puck
+  prep"; History "22 s (stopped early: 3 g of 38 g)"; a Why? row and a Calculation details line. New rec key
+  `stopped` {time yield set_yield}, only when it happens. Lumen contract unchanged.
+- Replay (2026-12-24 history, 325 shots on 29 bags, v3.37.1 archive vs 3.37.2): no line changes.
+- Tests: pass_3.37.2_offline.tcl 44 PASS (v3.37.1 archive fails); pass_3.37.1 SAME judges its own archive.
+- Safety status: no write added, moved or removed; GA writes only its settings and last_recommendation.tdb.
+
+## v3.37.1 (a grinder outside the set range) - 2026-12-24 - TABLET-VERIFIED (verify.sh PASS run 1; log clean; the amber line itself only checked offline, the tablet has no grind outside 0-50)
+
+Base: v3.37.0 (archived, on the tablet). Patch, protocol lane (engine). Review 2026-12-24 finding GA-003.
+- Bug: every answer was clamped to the Grinder range setting (default 0-50): a first shot at 65 got "65 -> 50,
+  finer by 15", a choke at 60 "finer", 152 / 156 / 160 "finer by 110" and "out of reach". Nothing named the range.
+- Rule: a bound that a grind pulled on the bag already breaks is dropped for that bag (no clamp to it, no reach
+  test against it); the other bound holds. `_range_out` / `_open_range` (new) at every caller: forecast rungs,
+  choke floor, `_reach`, Bag stats' ideal and starting_estimate. Judged on what the dial read, never on a grind
+  translated to today's dial.
+- Popup and plain dialog: one amber line, "Your grinder range is set to 0-50. Change it in Grind Advisor."
+  (`_range_line`). New keys only when it happens: rec `range_out`, `plain.range`, bag `range_out`. Lumen reads none.
+- Replay (2026-12-24 history, 325 shots on 29 bags, v3.37.0 archive vs 3.37.1): no line changes.
+- Tests: pass_3.37.1_offline.tcl 61 PASS (v3.37.0 archive fails); pass_3.18.2 COARSE and pass_3.37.0 SAME -> v3.37.0
+  archive. New passes/GrindAdvisor/replay_compare.tcl (read-only, no shot data in it).
+- Safety status: no write added, moved or removed; GA writes only its settings and last_recommendation.tdb.
+
 ## v3.37.0 (30 g shots count, converted to the usual yield) - 2026-12-20 - TABLET-VERIFIED (verify.sh PASS run 1, and run 2 after the final-review fixes; device History p3: 12-13 "29.3 s (4 s slow for 30 g out)" 13.2 coarser by 0.2, 12-12 "28.3 s (4 s slow for 30 g out)" 13.2 finer by 0.1)
 
 Base: v3.36.1 (archived, on the tablet). Minor, protocol lane (engine). Owner 2026-12-20: "Yes, count 30 g now"

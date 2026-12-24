@@ -1,7 +1,7 @@
 # Grind Advisor
 
 **Your next grind setting, after every espresso. Never edits your shots, nothing to type.**
-Version 3.37.0 · a plugin for the Decent DE1app · by Blastize
+Version 3.38.0 · a plugin for the Decent DE1app · by Blastize
 
 ![After the shot: the recommended next grind on a glass card over the Lumen home screen](docs/popup_glass.png)
 
@@ -48,7 +48,25 @@ Disable it under Extensions and it stops a moment later (at the app's next idle)
 
 ## Reference
 
-Current plugin version: **v3.37.0**: 30 g shots count. A shot pulled on a
+Current plugin version: **v3.38.0**: one dial inside a bag. Recalibrate the
+grinder in the middle of a bag, log it under Advanced > Grinder recalibrated,
+and the bag's older shots are now read on the dial of the shot being judged.
+Before, old and new numbers were fitted together: after a +5 jump a shot at 8.9
+could be told "3.5, finer by 5.4". History keeps every grind as you pulled it;
+see "After a grinder recalibration" below.
+Previous (v3.37.2): a shot stopped early is not judged. When
+the first shot on a bag barely drips and you stop it before your target time
+(3 g of 38 g at 22 s), Grind Advisor used to read a fast shot and say "finer by
+1.0". Now the grind stays and it says "Stopped early: 3 g of 38 g, not judged";
+see "When a shot is stopped early" below.
+Previous (v3.37.1): a grinder outside the set range. The
+Grinder range setting starts at 0-50; if your dial reads outside it (65, 152),
+the advice used to be cut to the range ("65 -> 50, finer by 15"). Now the end
+of the range your own shots go past is ignored for that bag, so the grind
+moves the right way, and the popup says "Your grinder range is set to 0-50.
+Change it in Grind Advisor." The other end still holds, and nothing changes
+while your grinds are inside the range.
+Previous (v3.37.0): 30 g shots count. A shot pulled on a
 copy of your usual profile (or the yield stepper) at 28-32 g, with a dose
 within 1 g of your usual, now feeds the bag like any shot: its time is
 converted to your usual yield (x (usual + 28) / (30 + 28), so 22 s at 30 g
@@ -628,6 +646,8 @@ ideal lands just past the end of the range (within the 2 s): a well-fitted
 bag shows that end as its ideal, an untracked one never does.
 Such a bag is skipped when a new bag's starting estimate is computed, because
 its only "ideal" is the clamped end of the range.
+Since v3.37.1 an end of the range that the bag's own shots go past is not
+tested at all, here and in the forecast: the setting is wrong, not the bag.
 
 The recommended grind itself does not change. Read-only backtest
 (tools/backtest_reach.py on a copy of shots.db, 2026-10-02): of the 93
@@ -677,6 +697,22 @@ Read-only backtest (tools/backtest_reach.py on a copy of shots.db pulled
 2026-10-15): all 198 recommendations and 17 Bag stats lines identical to
 3.24.0. Two shots are chokes, Goji at 4.2 and Reshad at 5.5, and the limit
 never had to move a recommendation in your history.
+
+### When a shot is stopped early (v3.37.2)
+
+A choke is only called a choke once the shot has run your target time. Stopped
+before that with almost nothing in the cup, its time says nothing about the
+grind, so on a bag with no other shot to go by the grind stays where it is. The
+popup, Lumen's tile and the toast say "Stopped early: 3 g of 38 g, not judged",
+History "22 s (stopped early: 3 g of 38 g)", and **Why?** has a "Stopped early"
+row.
+
+"Almost nothing" is under a quarter of the flow your target needs: 38 g in 28 s
+is 1.36 g a second, so under 0.34 (6.8 g at 20 s). A fast shot is far above that
+(14 g in 10 s) and still says finer. A cup of 0 g means no scale and is read by
+its time, as before. An older choke on the bag still keeps the next grind
+coarser than itself. For skins: one new key, `stopped` `{time yield set_yield}`,
+only on such a shot.
 
 ### How long a choke counts (v3.27.0)
 
@@ -755,10 +791,19 @@ choked). Log the recalibration instead:
   tap; **Back** saves nothing. The pager steps through the logged entries and
   a new one.
 
-What it changes: only the new-bag starting estimate. Every shot up to the
-logged one counts with the jump added (`g + D` for every recalibration after
-the shot); History, Bag stats, SDB, your `.shot` files and every bag's own
-recommendation read the dial as recorded. With **Not sure**, Grind Advisor
+What it changes: the new-bag starting estimate and, since v3.38.0, the
+recommendation of a bag pulled on both dials. For a new bag's start every shot
+up to the logged one counts with the jump added (`g + D` for every
+recalibration after the shot). A bag with shots on both sides is read on the
+dial of the shot being judged: its older shots get the jumps between them and
+that shot, on the popup, Lumen's tile and that shot's History card. **Why?**
+then has a "Dial" row ("5 older shots read +5.0 (grinder recalibrated)"), and
+the popup follows from the next shot after you save an entry. With **Not sure**
+such a bag goes by its shots since the recalibration only. Nothing changes for
+a bag wholly on one side. History, Bag stats, SDB and your `.shot` files show
+the dial as recorded, so Bag stats still draws such a bag on both dials.
+
+For a new bag's start, with **Not sure**, Grind Advisor
 measures the jump from bags you pulled on both sides of it (a common-slope
 fit, gushers, plateau pairs, outliers and chokes left out; the median over
 those bags); when there is none, it leaves the older bags out, and if nothing

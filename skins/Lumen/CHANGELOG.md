@@ -4,6 +4,21 @@ Entries follow a documentation cap (about 15 lines each; longer only where a
 version added or changed a write capability). The original long-form entries
 survive unchanged in the archive snapshot of each version.
 
+## 0.68.1 - Set dose reaches the shot (pass 32, 2026-12-24) - TABLET-VERIFIED 2026-12-24 12:09 (verify.sh PASS run 1; Set dose + a shot = owner check)
+
+Base: 0.68.0 (c12c643, tablet-verified). Patch, protocol lane, bugfix (toolkit review LUM-001).
+- Bug: "Set dose" wrote only the app's dose. At shot start DYE copies its own staged dose over that one, so with DYE
+  running the home page showed the new dose and the shot recorded the old one. The dose stepper was right: it sets both.
+- Fix: `act::set_dose_from_scale` also sets DYE's `next_grinder_dose_weight` to the same value (only while DYE runs and
+  has the key), then `_save_soon dye` (which also refreshes DYE's summary). Nothing else changed: the immediate `save_settings`, the
+  refusal of a zero or negative weight and the missing upper limit are as before.
+- Tests: pass_32_offline 15/15 (new; runs DYE's real shot-start hook; the 0.68.0 copy fails it); the whole chain.
+
+**Safety status:** no new kind of write. On a Set dose tap only: the existing `::settings(grinder_dose_weight)` +
+`save_settings`, and now also `::plugins::DYE::settings(next_grinder_dose_weight)`, saved by the stepper's own deferred
+`plugins save_settings DYE`. The dose stepper already writes that value by that route. No history, history_v2 or SDB
+write; nothing is sent to the DE1.
+
 ## 0.68.0 - A bag arrow also sets the next-shot grind to that bag's grind (pass 31, 2026-12-20) - TABLET-VERIFIED 2026-12-20 19:11 (verify.sh PASS run 1; arrow taps = owner check)
 
 Base: 0.67.0 (tablet-verified 2026-12-04). Minor, protocol lane (a tap writes one more value). Owner: "It would be

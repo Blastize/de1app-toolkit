@@ -5,6 +5,23 @@ added or changed a write capability keep their full write-path text). The
 long pre-trim entries survive in the "Version archive/BeanScanner Archive"
 snapshot of each version.
 
+## v0.14.1 - 2026-12-24 - accented letters in scan results - verify.sh PASS run 1
+
+Base: v0.14.0 (e3c860f). Bugfix, protocol lane.
+* A word with an accent or an ae-ligature, or any non-Latin text, came back from a scan as two or
+  three wrong characters per letter, on the review page and in the next shot's notes. The APIs
+  reply in UTF-8 without naming it, and the app's http package then reads the text as Latin-1.
+* Both requests (scan, model list) now ask http for the raw bytes (`-binary 1`) and decode them as
+  UTF-8 once, before the text is redacted, shortened or parsed; error replies included.
+  Diagnostics' `bytes=` still counts bytes.
+* Not repaired: notes already saved with wrong characters keep them.
+* Offline: accents_0.14.1_offline.tcl, 90 checks through the real http package (2.9.9, 2.9.1, the
+  tablet's 2.9.8) against a local stub; 36 fail on 0.14.0. The four older tests pass unchanged.
+* Tablet: the model list loaded fresh through the changed code (8 models, 2026-12-24 12:18). No
+  real scan was run (paid): the owner's next scan of a bag with accents is the last check.
+* Safety status: no write, hook, network call or permission added or changed. The one data write
+  is still DYE's next shot, on Accept.
+
 ## v0.14.0 - 2026-12-23 - Anthropic model list from the API, "Latest Opus" (auto) - verify.sh PASS run 3
 
 Base: v0.13.8 (eac351e). Feature, protocol lane (new network call, new saved settings).

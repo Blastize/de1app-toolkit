@@ -2,7 +2,7 @@
 
 **Five plugins and a skin for the classic Decent DE1 app, in one download. Drop two folders into the app, tick a few boxes, done.**
 
-| [Lumen skin 0.68.0](https://github.com/Blastize/de1app-skin-Lumen) | [Grind Advisor 3.37.0](https://github.com/Blastize/de1app-plugin-GrindAdvisor) |
+| [Lumen skin 0.68.1](https://github.com/Blastize/de1app-skin-Lumen) | [Grind Advisor 3.38.0](https://github.com/Blastize/de1app-plugin-GrindAdvisor) |
 |---|---|
 | ![Lumen home screen](docs/lumen.png) | ![Grind Advisor popup](docs/grindadvisor.png) |
 | A glass dashboard home screen: next grind, last shot, live graph, next-shot beans, favorite profile slots, your own colours. | After every espresso: your next grind setting and why. Nothing to type. |
@@ -12,7 +12,7 @@
 | ![Drink Menu](docs/drinkmenu.png) | ![Maintenance Tracker](docs/maintenancetracker.png) |
 | 45 drinks drawn as cups with their layers; favorites, custom drinks, one tap to load a linked profile. | Backflush, descale, gaskets, burrs, filter, bottle level, counted from your shots. Alerts can load the cleaning profile. |
 
-| [Shot History Editor 0.24.1](https://github.com/Blastize/de1app-plugin-ShotHistoryEditor) | [Bean Scanner 0.14.0](https://github.com/Blastize/de1app-plugin-BeanScanner) |
+| [Shot History Editor 0.24.1](https://github.com/Blastize/de1app-plugin-ShotHistoryEditor) | [Bean Scanner 0.14.1](https://github.com/Blastize/de1app-plugin-BeanScanner) |
 |---|---|
 | ![Shot History Editor](docs/shothistoryeditor.png) | ![Bean Scanner](docs/beanscanner.png) |
 | Your shots as cards. Fix a wrong grind or bean, delete mistakes to a restorable trash. The database is never written. | Photograph the bag; Claude or GPT reads the label into DYE's next shot. Needs your own API key. |
@@ -69,11 +69,11 @@ Download the zip again and copy the two folders over the old ones. Your settings
 
 | Folder | Version |
 |---|---|
-| `skins/Lumen` | 0.68.0 |
-| `plugins/GrindAdvisor` | 3.37.0 |
+| `skins/Lumen` | 0.68.1 |
+| `plugins/GrindAdvisor` | 3.38.0 |
 | `plugins/DrinkMenu` | 1.19.0 |
 | `plugins/MaintenanceTracker` | 0.33.6 |
 | `plugins/ShotHistoryEditor` | 0.24.1 |
-| `plugins/BeanScanner` | 0.14.0 |
+| `plugins/BeanScanner` | 0.14.1 |
 
 Built with Claude Code against the real app on a Galaxy Tab A9, verified on the machine before each release. GPL-3. Not affiliated with Decent Espresso. Bug reports and ideas: the issues page of the plugin concerned, or this repo.

@@ -335,6 +335,7 @@ namespace eval ::plugins::BeanScanner {
         if {[catch {
             ::http::geturl "bsapi://api.anthropic.com/v1/models?limit=100" \
                 -headers [list x-api-key $key anthropic-version "2023-06-01"] \
+                -binary 1 \
                 -timeout 20000 \
                 -command ::plugins::BeanScanner::_on_models_done
         } err]} {
@@ -354,10 +355,11 @@ namespace eval ::plugins::BeanScanner {
         set code 0
         set data ""
         set herr ""
-        # Everything is read before cleanup, as in _on_http_done.
+        # Everything is read before cleanup, and decoded, as in _on_http_done.
         catch { set status [::http::status $token] }
         catch { set code   [::http::ncode $token] }
         catch { set data   [::http::data $token] }
+        set data [encoding convertfrom utf-8 $data]
         catch { set herr   [lindex [::http::error $token] 0] }
         if {[llength [info commands ::http::registerError]] && [info exists ${token}(sock)]} {
             ::http::registerError [set ${token}(sock)] {}
@@ -2611,6 +2613,7 @@ namespace eval ::plugins::BeanScanner {
             -method POST \
             -type "application/json" \
             -query $body \
+            -binary 1 \
             -timeout $tmo \
             -command ::plugins::BeanScanner::_on_http_done]
     }
@@ -2631,6 +2634,14 @@ namespace eval ::plugins::BeanScanner {
         catch { set status [::http::status $token] }
         catch { set code   [::http::ncode $token] }
         catch { set data   [::http::data $token] }
+        # v0.14.1: JSON is UTF-8, but the reply names no charset, so http
+        # decoded it as Latin-1 and accented letters came out as two wrong
+        # ones. -binary 1 on the request gives the raw bytes; they are decoded
+        # here, once, before anything redacts, cuts or parses them. Never one
+        # without the other: a reply that does name its charset would then be
+        # decoded twice.
+        set nbytes [string length $data]
+        set data [encoding convertfrom utf-8 $data]
         catch { set herr   [lindex [::http::error $token] 0] }
         # v0.13.3: drop any TLS reason _tls_cb registered for this socket
         # that http did not consume (only Connected reads it); the entry
@@ -2640,7 +2651,7 @@ namespace eval ::plugins::BeanScanner {
         }
         catch { ::http::cleanup $token }
         set herr [_redact $herr]
-        set last_http "status=$status code=$code bytes=[string length $data]"
+        set last_http "status=$status code=$code bytes=$nbytes"
         if {$herr ne ""} { append last_http " error=$herr" }
 
         # Did the app's https handler stay as it was while this request ran?
